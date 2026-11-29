@@ -22,11 +22,13 @@ object Templates {
     data class Match(val x: Float, val y: Float, val score: Float)
 
     private val tpl = HashMap<String, Bitmap>()
+    private val scaledCache = HashMap<String, ScaledTpl>()
 
     /** 樣本圖原本截圖的寬度。 */
     private const val SOURCE_WIDTH = 1080f
 
     fun load(assets: AssetManager) {
+        scaledCache.clear()
         val names = assets.list("templates") ?: return
         for (file in names) {
             if (!file.endsWith(".png")) continue
@@ -50,28 +52,59 @@ object Templates {
         bmp: Bitmap, name: String,
         x0: Float = 0f, y0: Float = 0f, x1: Float = 1f, y1: Float = 1f,
         scales: FloatArray = floatArrayOf(0.88f, 1f, 1.12f),
+    ): Match? = findBest(bmp, listOf(name), x0, y0, x1, y1, scales)
+
+    /**
+     * 在同一個範圍內一次比對多個樣本，共用灰階圖與積分圖以減少重複計算與記憶體分配。
+     */
+    fun findBest(
+        bmp: Bitmap, names: List<String>,
+        x0: Float = 0f, y0: Float = 0f, x1: Float = 1f, y1: Float = 1f,
+        scales: FloatArray = floatArrayOf(0.88f, 1f, 1.12f),
+        accept: (Match) -> Boolean = { true },
     ): Match? {
-        val t = tpl[name] ?: return null
         val rx = (bmp.width * x0).toInt().coerceIn(0, bmp.width - 1)
         val ry = (bmp.height * y0).toInt().coerceIn(0, bmp.height - 1)
         val rw = ((bmp.width * x1).toInt() - rx).coerceAtMost(bmp.width - rx)
         val rh = ((bmp.height * y1).toInt() - ry).coerceAtMost(bmp.height - ry)
         if (rw < 8 || rh < 8) return null
         val g = gray(bmp, rx, ry, rw, rh)
+        val ii = Integral(g)
+        val coarseMap = HashMap<Int, Pair<Gray, Integral>>()
 
         var best: Match? = null
-        for (s in scales) {
-            val tw = (t.width * s).roundToInt()
-            val th = (t.height * s).roundToInt()
-            if (tw < 6 || th < 6 || tw > rw || th > rh) continue
-            val ts = Bitmap.createScaledBitmap(t, tw, th, true)
-            val tg = gray(ts, 0, 0, tw, th)
-            val m = search(g, tg) ?: continue
-            if (best == null || m.score > best.score) {
-                best = Match(rx + m.x + tw / 2f, ry + m.y + th / 2f, m.score)
+        for (name in names) {
+            val t = tpl[name] ?: continue
+            for (s in scales) {
+                val tw = (t.width * s).roundToInt()
+                val th = (t.height * s).roundToInt()
+                if (tw < 6 || th < 6 || tw > rw || th > rh) continue
+                val st = getScaled(name, t, tw, th)
+                val (gc, iic) = coarseMap.getOrPut(st.k) {
+                    val c = shrink(g, st.k)
+                    c to Integral(c)
+                }
+                val m = search(g, ii, gc, iic, st) ?: continue
+                val match = Match(rx + m.x + tw / 2f, ry + m.y + th / 2f, m.score)
+                if (!accept(match)) continue
+                if (best == null || match.score > best.score) best = match
             }
         }
         return best
+    }
+
+    private class ScaledTpl(val k: Int, val coarse: Prepared, val fine: Prepared)
+
+    private fun getScaled(name: String, t: Bitmap, tw: Int, th: Int): ScaledTpl {
+        val key = "$name:$tw:$th"
+        scaledCache[key]?.let { return it }
+        val ts = Bitmap.createScaledBitmap(t, tw, th, true)
+        val tg = gray(ts, 0, 0, tw, th)
+        if (ts !== t) ts.recycle()
+        val k = max(1, min(tw, th) / 12)
+        val st = ScaledTpl(k, prepare(shrink(tg, k)), prepare(tg))
+        scaledCache[key] = st
+        return st
     }
 
     // ---------------- 內部 ----------------
@@ -159,12 +192,11 @@ object Templates {
     private class Hit(val x: Int, val y: Int, val score: Float)
 
     /** 粗找（縮小 k 倍）→ 取前幾名 → 原尺寸附近細找。回傳左上角座標。 */
-    private fun search(g: Gray, t: Gray): Hit? {
-        val k = max(1, min(t.w, t.h) / 12)
-        val gc = shrink(g, k)
-        val tc = prepare(shrink(t, k))
+    private fun search(g: Gray, ii: Integral, gc: Gray, iic: Integral, st: ScaledTpl): Hit? {
+        val k = st.k
+        val tc = st.coarse
+        val tf = st.fine
         if (tc.g.w > gc.w || tc.g.h > gc.h) return null
-        val iic = Integral(gc)
 
         // 粗找：保留分數最高、彼此不重疊的 3 個位置
         val tops = ArrayList<Hit>()
@@ -182,14 +214,12 @@ object Templates {
         }
 
         // 細找
-        val tf = prepare(t)
-        val ii = Integral(g)
         var best: Hit? = null
         for (c in tops) {
             val cx = c.x * k
             val cy = c.y * k
             val r = k * 2
-            for (y in max(0, cy - r)..min(g.h - t.h, cy + r)) for (x in max(0, cx - r)..min(g.w - t.w, cx + r)) {
+            for (y in max(0, cy - r)..min(g.h - tf.g.h, cy + r)) for (x in max(0, cx - r)..min(g.w - tf.g.w, cx + r)) {
                 val sc = ncc(g, ii, tf, x, y)
                 if (best == null || sc > best.score) best = Hit(x, y, sc)
             }

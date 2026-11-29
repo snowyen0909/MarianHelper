@@ -55,17 +55,31 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
     // ---- 困難模式 ----
     /** 最近一次地圖畫面是不是困難模式。 */
     private var hardMode = false
+    /** 連續幾張沒看到 HARD 標籤；要連續 3 張才離開困難模式，避免被遮到一瞬間就誤點普通任務箭頭。 */
+    private var hardMiss = 0
     /** 打完 Boss、本章完成，要切到下一章。值是完成那一章的區域編號（讀不到為 0）。 */
     private var hardNext: Int? = null
     private var lastArea: Int? = null
     private var chapterOpenTries = 0
     private var chapterListLooks = 0
-    /** 在放大地圖上設了路標，接下來幾步等隊伍走過去。 */
+    /** 拖曳畫面找到遠處怪並點下後，接下來幾步等隊伍走過去。 */
     private var hardWalk = 0
+    private var hardStillFrames = 0
     /** 已經點過定位圖示、等地圖打開。 */
     private var hardMapOpened = false
-    /** 設路標的次數（之間沒有打到怪），太多次就改用探路。 */
+    /** 開放大地圖找方向的次數（之間沒有打到怪），太多次就改用一般探路。 */
     private var hardMapReads = 0
+    /** 放大地圖內拖曳看全圖的進度與目前視角偏移。 */
+    private var bigPanStep = 0
+    private var bigPanX = 0f
+    private var bigPanY = 0f
+    /** 從放大地圖找到的怪方向（單位向量），關掉地圖後照這個方向拖曳主畫面。 */
+    private var hardDirX = 0f
+    private var hardDirY = 0f
+    /** 剩下要照方向拖曳主畫面的次數。 */
+    private var hardDragSteps = 0
+    /** 目前主畫面鏡頭已被拖離隊伍身邊。 */
+    private var hardDragged = false
 
     suspend fun step(bmp: Bitmap, lines: List<TextLine>) {
         val w = bmp.width.toFloat()
@@ -233,9 +247,21 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
                 val prev = lastCounter
                 lastCounter = counter?.box
                 // 放大地圖開著時畫面變暗，讀不到 HARD 標籤，沿用上一次的判斷
-                val bigMap = counter != null && counter.box.exactCenterX() > w * 0.6f
-                if (!bigMap) hardMode = Vision.hardLabel(bmp) ||
-                    lines.any { it.norm.contains("HARD") && it.norm.length <= 6 && it.box.exactCenterY() > h * 0.85f && it.box.exactCenterX() > w * 0.55f }
+                val bigMap = counter != null && Vision.isBigMap(w, h, counter.box)
+                if (!bigMap) {
+                    val isHardNow = Vision.hardLabel(bmp) ||
+                        lines.any { it.norm.contains("HARD") && it.norm.length <= 6 && it.box.exactCenterY() > h * 0.85f && it.box.exactCenterX() > w * 0.55f }
+                    if (isHardNow) {
+                        hardMode = true
+                        hardMiss = 0
+                    } else if (hardMode) {
+                        hardMiss++
+                        if (hardMiss >= 3) {
+                            hardMode = false
+                            hardMiss = 0
+                        }
+                    }
+                }
                 // 困難模式要用小地圖找怪，不自動關小地圖
                 if (counter != null && minimapTries < 4 && !hardMode) {
                     // 計數要連續兩張出現在同一個位置，代表小地圖已經穩定
@@ -362,7 +388,8 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
 
     /**
      * 困難模式：沒有驚嘆號，自己找怪。
-     * 看得到 Boss 就往 Boss 走（路上有怪先打），看不到就打最近的怪，都沒有就探路。
+     * 看得到 Boss 就往 Boss 走（路上有怪先打），看不到就打最近的怪；
+     * 畫面上沒怪就開放大地圖看怪在哪個方向 → 關掉地圖 → 朝那個方向拖曳主畫面找怪 → 看到紅圈怪再點。
      */
     private suspend fun handleHardMap(bmp: Bitmap, lines: List<TextLine>, counter: TextLine?) {
         val w = bmp.width.toFloat()
@@ -370,12 +397,12 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
         val quest = ScreenReader.questLine(lines, bmp.width, bmp.height)
         val topCut = quest?.let { it.box.bottom + it.box.height() * 0.8f } ?: (h * 0.13f)
         val exclude = listOfNotNull(counter?.let { Vision.minimapRect(w, it.box, h) })
-        // 放大的地圖開著：讀完方向就關掉
-        if (counter != null && counter.box.exactCenterX() > w * 0.6f) {
+        // 放大的地圖開著：看怪在哪個方向，找不到就拖曳放大地圖，找到就關掉去拖曳主畫面
+        if (counter != null && Vision.isBigMap(w, h, counter.box)) {
             readBigMap(bmp, counter)
             return
         }
-        if (stepPlate(bmp, topCut, exclude)) return
+        if (!hardDragged && stepPlate(bmp, topCut, exclude)) return
         val scan = Vision.scanHard(bmp, topCut, exclude)
         val me = Vision.player(bmp.width, bmp.height)
         val dist = { p: Vision.Pt -> hypot(p.x - me.x, p.y - me.y) }
@@ -385,16 +412,18 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
         val boss = scan.boss
         if (boss != null) {
             target = boss; label = "Boss"
-            // 路線上的怪先打
-            val dx = boss.x - me.x; val dy = boss.y - me.y
-            val len2 = dx * dx + dy * dy
-            if (len2 > 1f) {
-                scan.monsters.mapNotNull { m ->
-                    val t = ((m.x - me.x) * dx + (m.y - me.y) * dy) / len2
-                    if (t < 0.08f || t > 0.92f) return@mapNotNull null
-                    val d = hypot(m.x - (me.x + t * dx), m.y - (me.y + t * dy))
-                    if (d <= 70f) m to t else null
-                }.minByOrNull { it.second }?.let { target = it.first; label = "擋路的怪" }
+            // 路線上的怪先打（拖曳鏡頭看遠處時隊伍不在畫面中央，直接點 Boss 或最近的怪）
+            if (!hardDragged) {
+                val dx = boss.x - me.x; val dy = boss.y - me.y
+                val len2 = dx * dx + dy * dy
+                if (len2 > 1f) {
+                    scan.monsters.mapNotNull { m ->
+                        val t = ((m.x - me.x) * dx + (m.y - me.y) * dy) / len2
+                        if (t < 0.08f || t > 0.92f) return@mapNotNull null
+                        val d = hypot(m.x - (me.x + t * dx), m.y - (me.y + t * dy))
+                        if (d <= 70f) m to t else null
+                    }.minByOrNull { it.second }?.let { target = it.first; label = "擋路的怪" }
+                }
             }
         } else {
             scan.monsters.minByOrNull(dist)?.let { target = it; label = "怪" }
@@ -402,6 +431,19 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
 
         val tg = target
         if (tg != null) {
+            if (hardDragged) {
+                // 拖曳主畫面找到遠處的怪：點下去鏡頭會彈回隊伍並自動跑過去，接著等隊伍走一段
+                act.status("困難模式 → 點遠處的$label")
+                resetHardSearch()
+                lastTarget = null
+                prevMapFrame = bmp
+                patrolStep = 0
+                hardWalk = 6
+                hardStillFrames = 0
+                act.tap(tg.x, tg.y)
+                act.humanDelay()
+                return
+            }
             if (isStuck(tg)) {
                 // 走不過去：換一隻離這個目標遠一點的怪
                 val other = scan.monsters.filter { hypot(it.x - tg.x, it.y - tg.y) > 60f }.minByOrNull(dist)
@@ -423,18 +465,43 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
             tapTarget(tg, bmp)
             return
         }
-        // 畫面上沒有怪：打開地圖，在放大的地圖上點怪的位置設路標，隊伍會自己走過去
+
+        // 點了遠處怪後等隊伍跑過去；如果畫面連續 2 次沒動（停住或被擋），就提早結束等待
         if (hardWalk > 0) {
-            hardWalk--
-            act.status("困難模式：隊伍走向地圖上的目標…")
-            delay(1200)
+            val same = prevMapFrame != null && Vision.diff(prevMapFrame!!, bmp) < 0.015f
+            prevMapFrame = bmp
+            if (same) hardStillFrames++ else hardStillFrames = 0
+            if (hardStillFrames < 2) {
+                hardWalk--
+                act.status("困難模式：隊伍走向目標…")
+                delay(1200)
+                return
+            }
+            hardWalk = 0
+            hardStillFrames = 0
+        }
+
+        // 已從放大地圖知道怪的方向：朝那個方向拖曳主畫面，直到畫面上出現紅圈怪
+        if (hardDragSteps > 0) {
+            hardDragSteps--
+            hardDragged = true
+            val cx = w * 0.5f; val cy = h * 0.5f
+            val sx = -hardDirX * (w * 0.30f)
+            val sy = -hardDirY * (h * 0.22f)
+            act.status("困難模式：往${dirLabel(hardDirX, hardDirY)}拖曳找怪")
+            act.swipe(cx - sx, cy - sy, cx + sx, cy + sy, 450)
+            act.humanDelay()
             return
         }
-        if (hardMapReads < 5) {
+
+        // 畫面上沒有怪：打開放大地圖看怪在哪個方向
+        if (hardMapReads < 4) {
+            hardDragged = false
             if (counter != null) {
                 // 小地圖開著 → 按放大鏡
-                val box = Vision.minimapRect(w, counter.box, bmp.height.toFloat())
-                act.status("困難模式：放大地圖找怪")
+                val box = Vision.minimapRect(w, counter.box, h)
+                bigPanStep = 0; bigPanX = 0f; bigPanY = 0f
+                act.status("困難模式：放大地圖找方向")
                 act.tap(box.left + box.width() * 0.1f, box.top + box.width() * 0.09f, precise = true)
                 act.humanDelay()
                 return
@@ -444,7 +511,7 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
                 // 左上角的定位圖示，和任務欄同一高度（橫屏時圖示比較小、比較靠左）
                 val land = w > h
                 val y = quest?.box?.exactCenterY() ?: (if (land) h * 0.1f else w * 0.173f)
-                act.status("困難模式：打開地圖找怪")
+                act.status("困難模式：打開地圖找方向")
                 act.tap(if (land) h * 0.04f else w * 0.074f, y, precise = true)
                 act.humanDelay()
                 return
@@ -457,34 +524,68 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
 
     /**
      * 讀放大的地圖：剛放大時隊伍在地圖正中央。
-     * 有 Boss（帶骷髏的三角）就點 Boss，沒有就點離隊伍最近的怪（粉紅小三角），
-     * 點下去會出現藍色路標，關掉地圖後隊伍會自動走過去。
+     * 看得到粉紅三角（怪／Boss）就記下相對於隊伍的方向，關掉地圖去拖曳主畫面；
+     * 剛打開範圍內看不到怪，就在放大地圖裡往四個方向拖曳看全圖。
      */
     private suspend fun readBigMap(bmp: Bitmap, counter: TextLine) {
         val w = bmp.width.toFloat()
-        val box = Vision.minimapRect(w, counter.box, bmp.height.toFloat())
+        val h = bmp.height.toFloat()
+        val box = Vision.minimapRect(w, counter.box, h)
         val marks = Vision.minimapMarks(bmp, box)
         val c = Vision.Pt(box.centerX(), box.centerY())
-        val t = marks.boss ?: marks.monsters.minByOrNull { hypot(it.x - c.x, it.y - c.y) }
-        hardMapReads++
-        if (t != null) {
-            // 往隊伍方向內縮一點，點在三角旁邊的路面上
-            val dx = c.x - t.x; val dy = c.y - t.y
-            val len = hypot(dx, dy).coerceAtLeast(1f)
-            val k = minOf(10f, len) / len
-            act.status("困難模式：在地圖上點${if (marks.boss != null) " Boss" else "最近的怪"}設路標")
-            act.tap(t.x + dx * k, t.y + dy * k, precise = true)
-            delay(900)
-            hardWalk = 6
-        } else {
-            act.status("困難模式：地圖上找不到怪 → 改用探路")
-            hardMapReads = 5
+        val pick = marks.boss ?: marks.monsters.minByOrNull { m ->
+            hypot((m.x - c.x) + bigPanX, (m.y - c.y) + bigPanY)
         }
-        // 關掉放大地圖
+        if (pick != null) {
+            val dx = (pick.x - c.x) + bigPanX
+            val dy = (pick.y - c.y) + bigPanY
+            val len = hypot(dx, dy).coerceAtLeast(1f)
+            hardDirX = dx / len
+            hardDirY = dy / len
+            hardDragSteps = 6
+            hardDragged = false
+            hardMapReads++
+            bigPanStep = 0; bigPanX = 0f; bigPanY = 0f
+            val who = if (marks.boss != null) "Boss" else "怪"
+            act.status("困難模式：${dirLabel(hardDirX, hardDirY)}有$who，關閉地圖拖曳過去")
+            closeBigMap(bmp, counter)
+            return
+        }
+        // 目前範圍看不到怪：在放大地圖內往四個斜角拖曳找怪
+        val d = box.width() * 0.34f
+        val pans = listOf(
+            d to d, -d to -d,
+            -d to d, d to -d,
+            d to -d, -d to d,
+            -d to -d, d to d,
+        )
+        if (bigPanStep < pans.size) {
+            val (sdx, sdy) = pans[bigPanStep]
+            bigPanStep++
+            bigPanX -= sdx
+            bigPanY -= sdy
+            act.status("困難模式：拖曳放大地圖找怪（$bigPanStep/${pans.size}）")
+            act.swipe(c.x - sdx * 0.45f, c.y - sdy * 0.45f, c.x + sdx * 0.45f, c.y + sdy * 0.45f, 400)
+            act.humanDelay()
+            return
+        }
+        act.status("困難模式：放大地圖找不到怪 → 改用探路")
+        hardMapReads = 4
+        bigPanStep = 0; bigPanX = 0f; bigPanY = 0f
+        closeBigMap(bmp, counter)
+    }
+
+    private suspend fun closeBigMap(bmp: Bitmap, counter: TextLine) {
         val x = Vision.minimapClosePoint(bmp, counter.box)
         if (x != null) act.tap(x.x, x.y, precise = true) else act.back()
         hardMapOpened = false
         act.humanDelay()
+    }
+
+    private fun dirLabel(dx: Float, dy: Float): String {
+        val horiz = when { dx < -0.35f -> "左"; dx > 0.35f -> "右"; else -> "" }
+        val vert = when { dy < -0.35f -> "上"; dy > 0.35f -> "下"; else -> "" }
+        return (horiz + vert).ifEmpty { "前方" }
     }
 
     /**
@@ -636,11 +737,12 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
             act.humanDelay()
             return
         }
-        val d = h * 0.22f
+        val dxStep = w * 0.28f
+        val dyStep = h * 0.22f
         // 上、回、下、回、左、回、右、回
         val moves = listOf(
-            0f to d, 0f to -d, 0f to -d, 0f to d,
-            d to 0f, -d to 0f, -d to 0f, d to 0f,
+            0f to dyStep, 0f to -dyStep, 0f to -dyStep, 0f to dyStep,
+            dxStep to 0f, -dxStep to 0f, -dxStep to 0f, dxStep to 0f,
         )
         // 探路兩整輪都沒找到目標，多半是門關著或需要踩踏板
         if (patrolStep >= moves.size * 2) {
@@ -659,8 +761,14 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
 
     private fun resetHardSearch() {
         hardWalk = 0
+        hardStillFrames = 0
         hardMapOpened = false
         hardMapReads = 0
+        bigPanStep = 0
+        bigPanX = 0f
+        bigPanY = 0f
+        hardDragSteps = 0
+        hardDragged = false
     }
 
     private fun resetMapState() {

@@ -209,6 +209,7 @@ object Vision {
         val cls = ByteArray(w * bmp.height)
         val hsv = FloatArray(3)
         for (y in y0..y1) for (x in x0..x1) {
+            if (hudRect?.contains(x.toFloat(), y.toFloat()) == true) continue
             // 四個角的按鈕（放大鏡、X、寶箱計數）不看
             val fx = (x - box.left) / size; val fy = (y - box.top) / size
             if (fy < 0.12f && (fx < 0.15f || fx > 0.85f)) continue
@@ -241,14 +242,9 @@ object Vision {
         val land = bmp.width > bmp.height
         val y0 = (topCut / h).coerceIn(0f, 0.5f)
         val scales = if (land) floatArrayOf(0.55f, 0.7f, 0.85f, 1f) else floatArrayOf(0.75f, 0.9f, 1.05f, 1.2f)
-        var best: Templates.Match? = null
-        for (name in listOf("plate_a", "plate_b", "plate_c")) {
-            val m = Templates.find(bmp, name, 0f, y0, 1f, 0.89f, scales) ?: continue
-            if (m.score < 0.68f) continue
-            if (exclude.any { it.contains(m.x, m.y) } || hudRect?.contains(m.x, m.y) == true) continue
-            if (best == null || m.score > best.score) best = m
-        }
-        val b = best ?: return null
+        val b = Templates.findBest(bmp, listOf("plate_a", "plate_b", "plate_c"), 0f, y0, 1f, 0.89f, scales) { m ->
+            m.score >= 0.68f && exclude.none { it.contains(m.x, m.y) } && hudRect?.contains(m.x, m.y) != true
+        } ?: return null
         // 中心發白光＝已經踩過
         val hsv = FloatArray(3)
         var bright = 0; var n = 0
@@ -442,12 +438,16 @@ object Vision {
         return uiExclude.any { it.contains(bl.cx, bl.cy) }
     }
 
+    /** 計數位置是否屬於中央的放大地圖（不是左上角小地圖）。 */
+    fun isBigMap(w: Float, h: Float, counter: android.graphics.Rect): Boolean =
+        counter.exactCenterX() > w * (if (h > 0f && w > h) 0.45f else 0.6f)
+
     /** 由「0/14」計數推算小地圖的範圍（正方形）。 */
     fun minimapRect(w: Float, counter: android.graphics.Rect, h: Float = 0f): android.graphics.RectF {
         val cr = counter.right.toFloat()
         val right: Float
         val size: Float
-        if (counter.exactCenterX() > w * 0.6f) {          // 放大的置中地圖
+        if (isBigMap(w, h, counter)) {                    // 放大的置中地圖
             right = (cr - 0.055f * w) / 0.89f
             size = 2 * right - w
         } else if (h > 0f && w > h) {                     // 橫屏左上角小地圖（比較小）

@@ -196,16 +196,32 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
         "點擊關閉畫面", "点击关闭画面",
     )
 
-    /** 關閉 REWARD 畫面：點「REWARD」標題那一帶（任何地方都能關，這裡不會有按鈕）。 */
     /**
-     * 真正的獎勵畫面：畫面中間有橫的大字「REWARD」（寬度夠大）。
-     * 回歸簽到之類的清單每一列也有直的小字 REWARD，那種不算。
+     * 真正的獎勵畫面：畫面中間有橫的大字「REWARD」（文字或圖片比對都算）。
+     * 回歸簽到之類的清單每一列也有直的小字 REWARD，靠橫向寬高比與置中位置排除。
      */
-    private fun rewardTitle(f: Frame): TextLine? =
-        f.lines.firstOrNull { l ->
-            !l.isWord && l.norm == "REWARD" && l.box.width() > f.w * 0.12f &&
-                l.box.width() > l.box.height() * 2 && l.box.exactCenterY() in f.h * 0.15f..f.h * 0.7f
+    private fun rewardTitle(f: Frame): TextLine? {
+        val ocr = f.lines.firstOrNull { l ->
+            if (l.isWord) return@firstOrNull false
+            val clean = l.norm.replace(Regex("[^A-Z0-9]"), "")
+            val match = clean == "REWARD" || clean == "REWARO" || clean == "REWAR0" || clean == "RFWARD" ||
+                (clean.length <= 10 && clean.contains("REWARD"))
+            match && l.box.width() > f.w * 0.10f &&
+                l.box.width() > l.box.height() * 1.5f &&
+                l.box.exactCenterX() in f.w * 0.3f..f.w * 0.7f &&
+                l.box.exactCenterY() in f.h * 0.15f..f.h * 0.7f
         }
+        if (ocr != null) return ocr
+        val pic = Templates.find(f.bmp, "reward", 0.25f, 0.15f, 0.75f, 0.7f)?.takeIf { it.score >= 0.78f }
+            ?: return null
+        return TextLine(
+            "REWARD",
+            android.graphics.Rect(
+                (pic.x - f.w * 0.09f).toInt(), (pic.y - f.w * 0.03f).toInt(),
+                (pic.x + f.w * 0.09f).toInt(), (pic.y + f.w * 0.03f).toInt(),
+            ),
+        )
+    }
 
     private var rewardTries = 0
 
@@ -423,6 +439,7 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
         val end = System.currentTimeMillis() + timeoutMs
         var prev: Bitmap? = null
         var still = 0
+        var stillAction = 0
         while (System.currentTimeMillis() < end) {
             val f = look()
             lastFrame = f
@@ -454,13 +471,18 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
                 still = 0
                 continue
             }
-            // 一段時間沒有任何進展：按返回鍵（載入畫面字很少，那時不按）
+            // 畫面真的沒變化一段時間才介入：有文字的畫面約 3 秒按返回；字很少的畫面（像模糊的領獎頁）約 5 秒輪流點空白處與返回
+            val same = prev != null && Vision.diff(prev, f.bmp) < 0.015f
             prev = f.bmp
-            if (f.lines.count { !it.isWord } >= 4) still++
-            if (still >= 3) {
-                act.status("一鍵日常：關閉不認得的畫面")
-                act.back()
+            val lineCount = f.lines.count { !it.isWord }
+            if (same) still++ else still = 0
+            if ((lineCount >= 4 && still >= 3) || (lineCount >= 1 && still >= 5)) {
+                act.status("一鍵日常：關閉停住的畫面")
+                if (lineCount < 4 && stillAction % 2 == 0) tapAt(f.w * 0.5f, f.h * 0.85f, precise = false)
+                else act.back()
+                stillAction++
                 still = 0
+                prev = null
                 delay(1200)
             } else {
                 delay(800)
@@ -750,7 +772,8 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
         if (g == null) {
             // 先試圖片比對找到的禮物分頁，再從左到右逐一試
             val pic = Templates.find(s.bmp, "gift_tab", 0f, (tabY / s.h) - 0.05f, 1f, (tabY / s.h) + 0.05f)
-            val xs = listOfNotNull(pic?.takeIf { it.score >= 0.7f }?.x) + (0 until 7).map { s.w * (0.065f + 0.13f * it) }
+                ?.takeIf { it.score >= 0.7f }
+            val xs = listOfNotNull(pic?.x) + (0 until 7).map { s.w * (0.065f + 0.13f * it) }
             for (x in xs) {
                 tapAt(x, pic?.y ?: tabY)
                 g = waitFor(4_000) { isGift(it) }
@@ -772,19 +795,37 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
         }
         if (free != null) tap(free)
         else tapAt(name.box.exactCenterX(), name.box.bottom + d.h * 0.06f, precise = false)
-        // 點了可能直接領到（獎勵畫面），或跳出購買視窗：視窗要看得到「免費」或 0 才按購買
-        val r = waitFor(8_000) { fr ->
-            fr.find(*CONTINUE) != null || fr.find("購買", "购买", "領取", "领取", yMin = 0.5f) != null || fr.has("SOLD")
+        // 點了可能直接領到（獎勵畫面），或跳出購買視窗：視窗要看得到「免費」或 0 且沒有金額才按購買
+        val r = waitFor(8_000, handle = false) { fr ->
+            rewardTitle(fr) != null || fr.find(*CONTINUE) != null ||
+                fr.find("購買", "购买", "領取", "领取", yMin = 0.5f) != null ||
+                fr.lines.any { !it.isWord && it.norm.contains("SOLD") && col(it) }
         }
-        if (r != null && r.find(*CONTINUE) == null) {
+        if (r != null && rewardTitle(r) == null && r.find(*CONTINUE) == null) {
             val buy = r.lines.filter { !it.isWord && (it.norm.endsWith("購買") || it.norm.endsWith("购买") || it.norm.endsWith("領取") || it.norm.endsWith("领取")) && it.box.exactCenterY() > r.h * 0.5f }
                 .maxByOrNull { it.box.top }
-            val isFree = r.has("免費", "免费") && r.lines.none { l -> l.norm.contains("$") && l.box.exactCenterY() > r.h * 0.4f && l.box.exactCenterY() < r.h * 0.85f && kotlin.math.abs(l.box.exactCenterY() - (buy?.box?.exactCenterY() ?: 0f)) < r.h * 0.15f }
-            if (buy != null && isFree) tap(buy)
-            else if (buy != null) { r.exact("取消").firstOrNull()?.let { tap(it) }; return Result.Skip("不是免費的，已取消") }
+            if (buy != null) {
+                val hasMoney = r.lines.any { l ->
+                    l.box.exactCenterY() in r.h * 0.35f..r.h * 0.85f &&
+                        listOf("$", "NT", "TWD", "USD", "¥", "￥").any { l.norm.contains(it) }
+                }
+                val hasFreeLabel = r.lines.any { l ->
+                    !l.isWord && l.box.exactCenterY() in r.h * 0.35f..r.h * 0.85f &&
+                        (((l.norm.contains("免費") || l.norm.contains("免费")) && !l.norm.contains("禮包") && !l.norm.contains("礼包")) ||
+                            (l.norm == "0" && kotlin.math.abs(l.box.exactCenterY() - buy.box.exactCenterY()) < r.h * 0.15f))
+                }
+                if (!hasMoney && (hasFreeLabel || buy.norm.contains("免費") || buy.norm.contains("免费"))) {
+                    tap(buy)
+                    // 剛點購買後等一下獎勵畫面跳出來
+                    waitFor(4_000, handle = false) { rewardTitle(it) != null || it.find(*CONTINUE) != null }
+                } else {
+                    r.exact("取消").firstOrNull()?.let { tap(it) }
+                    return Result.Skip("不是免費的，已取消")
+                }
+            }
         }
-        // 「點擊領取獎勵」字很淡常讀不到，所以也要等 REWARD 標題消失
-        waitFor(10_000) { it.find(*CONTINUE) == null && rewardTitle(it) == null && !it.has("感覺怎麼樣", "感觉怎么样") }
+        // 等獎勵畫面完全關掉（handleCommon 會呼叫 dismissReward）
+        waitFor(12_000) { it.find(*CONTINUE) == null && rewardTitle(it) == null && !it.has("感覺怎麼樣", "感觉怎么样") }
         return Result.Done
     }
 
@@ -817,7 +858,7 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
             val nums = row.flatMap { l ->
                 Regex("""\d+""").findAll(l.norm.replace("100%", "").replace("消耗資金", "").replace("消耗资金", "")).map { it.value }.toList()
             }
-            nums.isEmpty() || nums.all { it.toIntOrNull() == 0 }
+            nums.isNotEmpty() && nums.all { it.toIntOrNull() == 0 }
         }
         if (!isFree) {
             d.exact("取消").firstOrNull()?.let { tap(it) }
@@ -1430,6 +1471,7 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
                 repeat(6) {
                     val e = look()
                     if (isPanel(e)) return@repeat
+                    if (rewardTitle(e) != null) { dismissReward(e); return@repeat }
                     val c = e.find(*CONTINUE)
                     if (c != null) tap(c) else tapAt(e.w * 0.5f, e.h * 0.9f, precise = false)
                     delay(1800)
@@ -1440,6 +1482,7 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
                 repeat(8) {
                     val e = look()
                     if (isPanel(e)) return@repeat
+                    if (rewardTitle(e) != null) { dismissReward(e); return@repeat }
                     val c = e.find(*CONTINUE)
                     if (c != null) tap(c) else tapAt(e.w * 0.5f, e.h * 0.9f, precise = false)
                     delay(1800)
@@ -1484,11 +1527,14 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
             // 沒出現獎勵畫面代表這次沒東西可領
             val rew = waitFor(6_000, handle = false) { it.find(*CONTINUE) != null || rewardTitle(it) != null }
             if (rew != null) {
-                repeat(4) {
+                repeat(5) {
                     val r = look()
                     if (missionTitle(r) != null && r.find(*CONTINUE) == null && rewardTitle(r) == null) return@repeat
-                    r.find(*CONTINUE)?.let { c -> tap(c) } ?: tapAt(r.w * 0.5f, r.h * 0.8f, precise = false)
-                    delay(1200)
+                    if (rewardTitle(r) != null) dismissReward(r)
+                    else {
+                        r.find(*CONTINUE)?.let { c -> tap(c) } ?: tapAt(r.w * 0.5f, r.h * 0.85f, precise = false)
+                        delay(1200)
+                    }
                 }
             }
             waitFor(10_000) { missionTitle(it) != null && it.find(*CONTINUE) == null && rewardTitle(it) == null }

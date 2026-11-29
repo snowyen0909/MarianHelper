@@ -129,6 +129,20 @@ class AutoService : AccessibilityService(), Actions, HudCallbacks {
             }, 8_000)
         }
     }
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // 直屏切橫屏（或反過來）時，確保懸浮圓鈕留在新螢幕高度內，不會掉出畫面外
+        main.post {
+            val p = overlayParams ?: return@post
+            val v = overlay ?: return@post
+            val maxY = (resources.displayMetrics.heightPixels - v.height).coerceAtLeast(0)
+            if (p.y > maxY) {
+                p.y = maxY
+                try { (getSystemService(WINDOW_SERVICE) as WindowManager).updateViewLayout(v, p) } catch (_: Exception) {}
+            }
+        }
+    }
+
     override fun onInterrupt() {}
 
     @Volatile private var leaveStamp = 0L
