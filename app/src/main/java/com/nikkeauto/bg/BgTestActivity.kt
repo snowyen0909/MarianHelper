@@ -4,7 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Intent
-import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
@@ -14,17 +14,19 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -39,7 +41,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AutoMode
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Error
@@ -49,7 +53,7 @@ import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -75,7 +79,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -88,6 +91,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -96,6 +100,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.nikkeauto.IBgService
+import com.nikkeauto.ScreenReader
 import com.nikkeauto.appColorScheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -105,10 +110,12 @@ import rikka.shizuku.Shizuku
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 /**
  * 背景模式可行性測試（實驗）。
- * 介面參考三月七小助手安卓版：上面是「權限引導」三步驟，下面是測試、檢查結果與遊戲畫面預覽。
+ * 介面參考三月七小助手安卓版：權限沒好時顯示引導，好了只留一行狀態；
+ * 主體是虛擬螢幕的遊戲畫面，加上「讓瑪麗安助手自己點」的自動測試。
  */
 class BgTestActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -137,10 +144,12 @@ private class CheckItem(val title: String) {
 
 private data class Size(val label: String, val w: Int, val h: Int, val dpi: Int)
 
+private val GOOD = Color(0xFF2E7D32)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun BgTestScreen(onBack: () -> Unit) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
     // ---------- 權限狀態 ----------
@@ -181,31 +190,36 @@ private fun BgTestScreen(onBack: () -> Unit) {
     var forceStop by remember { mutableStateOf(true) }
 
     // ---------- 測試狀態 ----------
-    val checks = remember {
-        listOf("連上背景服務", "建立虛擬螢幕", "在虛擬螢幕啟動遊戲", "收到遊戲畫面", "畫面不是全黑", "點擊送達遊戲")
-            .map { CheckItem(it) }
+    val basic = remember {
+        listOf("連上背景服務", "建立虛擬螢幕", "在虛擬螢幕啟動遊戲", "收到遊戲畫面").map { CheckItem(it) }
     }
-    val cService = checks[0]; val cDisplay = checks[1]; val cStart = checks[2]
-    val cFrame = checks[3]; val cBright = checks[4]; val cTap = checks[5]
+    val auto = remember {
+        listOf("看得到遊戲裡的文字", "自己點擊後畫面有反應", "自己一路點到大廳").map { CheckItem(it) }
+    }
     var running by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var autoRunning by remember { mutableStateOf(false) }
+    var autoNow by remember { mutableStateOf("") }
     var displayId by remember { mutableIntStateOf(-1) }
     var preview by remember { mutableStateOf<ImageBitmap?>(null) }
     var frames by remember { mutableLongStateOf(0L) }
+    var luma by remember { mutableIntStateOf(-1) }
+    var manualTaps by remember { mutableIntStateOf(0) }
     val logs = remember { mutableStateListOf<String>() }
     var svc by remember { mutableStateOf<IBgService?>(null) }
     val time = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
     fun log(s: String) {
         s.trimEnd().lines().forEach { logs += "${time.format(Date())}  $it" }
-        while (logs.size > 200) logs.removeAt(0)
+        while (logs.size > 300) logs.removeAt(0)
     }
 
     fun stop() {
         val s = svc
         running = false
+        autoRunning = false
         scope.launch {
             withContext(Dispatchers.IO) {
-                try { s?.release()?.let { log(it + "，遊戲應該回到手機螢幕") } } catch (t: Throwable) { log("釋放失敗：$t") }
+                try { s?.release()?.let { log("$it，遊戲應該回到手機螢幕") } } catch (t: Throwable) { log("釋放失敗：$t") }
             }
             displayId = -1
         }
@@ -213,18 +227,18 @@ private fun BgTestScreen(onBack: () -> Unit) {
 
     fun start() {
         val pkg = game ?: return
-        checks.forEach { it.set(Check.IDLE) }
-        preview = null; frames = 0
+        (basic + auto).forEach { it.set(Check.IDLE) }
+        preview = null; frames = 0; luma = -1; manualTaps = 0
         busy = true
         scope.launch {
+            val (cService, cDisplay, cStart, cFrame) = basic
             try {
                 cService.set(Check.RUN)
                 log("連線到背景服務（Shizuku uid=${BgClient.serverUid()}）")
                 val s = BgClient.connect()
                 if (s == null) { cService.set(Check.FAIL, "15 秒內沒連上，請確認 Shizuku 正在執行"); return@launch }
                 svc = s
-                val info = withContext(Dispatchers.IO) { s.init() }
-                log(info)
+                log(withContext(Dispatchers.IO) { s.init() })
                 cService.set(Check.OK, if (BgClient.serverUid() == 0) "Root 模式" else "ADB 模式")
 
                 cDisplay.set(Check.RUN)
@@ -241,10 +255,9 @@ private fun BgTestScreen(onBack: () -> Unit) {
                 val out = withContext(Dispatchers.IO) { s.startGame(pkg, id, forceStop) }
                 log(out)
                 val bad = out.contains("Error", true) || out.contains("Exception") || out.contains("找不到")
-                cStart.set(if (bad) Check.FAIL else Check.OK, if (bad) "看下方診斷紀錄" else pkg)
+                cStart.set(if (bad) Check.FAIL else Check.OK, if (bad) "看診斷紀錄" else pkg)
                 if (bad) return@launch
                 cFrame.set(Check.RUN, "等待遊戲畫面…")
-                cBright.set(Check.RUN, "遊戲載入可能要一兩分鐘")
                 running = true
             } catch (t: Throwable) {
                 log("發生錯誤：$t")
@@ -262,18 +275,131 @@ private fun BgTestScreen(onBack: () -> Unit) {
                 val bytes = withContext(Dispatchers.IO) { s.frame(540, 70) }
                 val stats = withContext(Dispatchers.IO) { s.frameStats() }.split(",")
                 frames = stats.getOrNull(0)?.toLongOrNull() ?: 0
-                val luma = stats.getOrNull(1)?.toIntOrNull() ?: -1
+                luma = stats.getOrNull(1)?.toIntOrNull() ?: -1
                 if (bytes.isNotEmpty()) {
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { preview = it.asImageBitmap() }
+                    withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+                        ?.let { preview = it.asImageBitmap() }
                 }
-                if (frames > 0) cFrame.set(Check.OK, "已收到 $frames 張")
-                if (luma > 15 && cBright.state != Check.OK) { cBright.set(Check.OK, "平均亮度 $luma"); log("畫面有內容（平均亮度 $luma）") }
+                if (frames > 0) basic[3].set(Check.OK, "已收到 $frames 張，平均亮度 $luma")
             } catch (t: Throwable) {
                 log("背景服務中斷：$t")
-                cService.set(Check.FAIL, "服務中斷")
+                basic[0].set(Check.FAIL, "服務中斷")
                 running = false
             }
             delay(700)
+        }
+    }
+
+    // ---------- 自動點擊測試：瑪麗安助手自己看畫面、自己點 ----------
+    suspend fun grab(s: IBgService): Bitmap? {
+        val bytes = withContext(Dispatchers.IO) { s.frame(720, 85) }
+        if (bytes.isEmpty()) return null
+        return withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+    }
+
+    /** 兩張畫面的差異（0～255），取 40×40 個點的平均亮度差。 */
+    fun diff(a: Bitmap, b: Bitmap): Int {
+        if (a.width != b.width || a.height != b.height) return 255
+        var sum = 0L
+        var n = 0
+        for (j in 1..40) for (i in 1..40) {
+            val x = a.width * i / 41; val y = a.height * j / 41
+            val p = a.getPixel(x, y); val q = b.getPixel(x, y)
+            val la = ((p shr 16 and 0xff) * 299 + (p shr 8 and 0xff) * 587 + (p and 0xff) * 114) / 1000
+            val lb = ((q shr 16 and 0xff) * 299 + (q shr 8 and 0xff) * 587 + (q and 0xff) * 114) / 1000
+            sum += abs(la - lb); n++
+        }
+        return (sum / n).toInt()
+    }
+
+    fun autoTest() {
+        val s = svc ?: return
+        val (aSee, aTap, aLobby) = auto
+        auto.forEach { it.set(Check.IDLE) }
+        autoRunning = true
+        scope.launch {
+            val reader = ScreenReader()
+            log("自動點擊測試開始")
+            try {
+                aSee.set(Check.RUN)
+                val end = System.currentTimeMillis() + 150_000
+                var lastTap = 0L
+                var touchTaps = 0
+                while (autoRunning && running && System.currentTimeMillis() < end) {
+                    autoNow = "讀取虛擬螢幕畫面…"
+                    val bmp = grab(s)
+                    if (bmp == null) { delay(1000); continue }
+                    val lines = reader.read(bmp)
+                    val texts = lines.filter { !it.isWord }
+                    val k = size.w / bmp.width.toFloat()
+                    if (texts.isNotEmpty() && aSee.state != Check.OK) {
+                        aSee.set(Check.OK, "讀到 ${texts.size} 行字，例如「${texts.first().text.take(16)}」")
+                        log("看得到文字：" + texts.take(6).joinToString("／") { it.text })
+                    }
+
+                    // 已經在大廳
+                    val lobby = ScreenReader.find(lines, "方舟", "前哨基地", "作戰出擊", "作战出击")
+                        ?.takeIf { it.box.exactCenterY() > bmp.height * 0.5f }
+                    if (lobby != null) {
+                        if (aTap.state != Check.OK) {
+                            // 沒經過 TOUCH TO CONTINUE（遊戲本來就登入了）：點「方舟」測試，再按返回
+                            autoNow = "點大廳的「${lobby.text}」測試點擊"
+                            val x = lobby.box.exactCenterX() * k; val y = lobby.box.exactCenterY() * k
+                            withContext(Dispatchers.IO) { s.tap(displayId, x, y) }
+                            log("自己點了「${lobby.text}」(${x.toInt()}, ${y.toInt()})")
+                            delay(3000)
+                            val after = grab(s)
+                            val d = if (after != null) diff(bmp, after) else 0
+                            aTap.set(if (d >= 10) Check.OK else Check.FAIL,
+                                if (d >= 10) "點「${lobby.text}」後畫面改變（差異 $d）" else "點了但畫面沒變（差異 $d）")
+                            log("點擊後畫面差異 $d")
+                            withContext(Dispatchers.IO) { s.back(displayId) }
+                            log("按返回鍵回大廳")
+                        }
+                        aLobby.set(Check.OK, "看到大廳的「${lobby.text}」")
+                        break
+                    }
+
+                    // 標題畫面：TOUCH TO CONTINUE
+                    val touch = ScreenReader.find(lines, "TOUCHTOCONTINUE", "TOUCHTO", "TOCONTINU")
+                    if (touch != null && System.currentTimeMillis() - lastTap > 5000) {
+                        aTap.set(Check.RUN, "點 TOUCH TO CONTINUE…")
+                        aLobby.set(Check.RUN, "進入遊戲中")
+                        val x = touch.box.exactCenterX() * k; val y = touch.box.exactCenterY() * k
+                        autoNow = "點 TOUCH TO CONTINUE"
+                        val sent = withContext(Dispatchers.IO) { s.tap(displayId, x, y) }
+                        touchTaps++
+                        lastTap = System.currentTimeMillis()
+                        log("自己點了 TOUCH TO CONTINUE (${x.toInt()}, ${y.toInt()})，系統回報${if (sent) "已送達" else "沒送達"}")
+                        if (!sent) {
+                            val err = withContext(Dispatchers.IO) { s.lastError() }
+                            aTap.set(Check.FAIL, err.ifEmpty { "系統沒有把點擊送到遊戲" })
+                            break
+                        }
+                        delay(3000)
+                        val after = grab(s)
+                        val d = if (after != null) diff(bmp, after) else 0
+                        log("點擊後畫面差異 $d")
+                        if (d >= 10) aTap.set(Check.OK, "點擊後畫面改變（差異 $d）")
+                        else if (touchTaps >= 3) aTap.set(Check.FAIL, "點了 $touchTaps 次畫面都沒變")
+                        continue
+                    }
+
+                    autoNow = if (texts.isEmpty()) "還沒看到文字，等遊戲載入…" else "等待標題畫面或大廳…"
+                    delay(1500)
+                }
+                if (aSee.state != Check.OK) aSee.set(Check.FAIL,
+                    if (luma in 0..20) "虛擬螢幕幾乎全黑：遊戲可能跑到手機螢幕上了" else "2 分半內都讀不到字")
+                if (aLobby.state != Check.OK && autoRunning) aLobby.set(Check.FAIL, "2 分半內沒看到大廳（可能有公告視窗擋住）")
+                if (aTap.state == Check.IDLE) aTap.set(Check.FAIL, "沒有找到可以點的目標")
+            } catch (t: Throwable) {
+                log("自動測試錯誤：$t")
+            } finally {
+                reader.close()
+                autoRunning = false
+                autoNow = ""
+                log("自動點擊測試結束")
+            }
         }
     }
 
@@ -281,15 +407,10 @@ private fun BgTestScreen(onBack: () -> Unit) {
         val s = svc ?: return
         if (displayId < 0) return
         scope.launch {
-            val ok = withContext(Dispatchers.IO) { try { block(s) } catch (t: Throwable) { false } }
-            if (ok) {
-                if (cTap.state != Check.OK) cTap.set(Check.OK, "系統回報已送到遊戲視窗")
-                log("$desc：已送達")
-            } else {
-                val err = withContext(Dispatchers.IO) { try { s.lastError() } catch (_: Throwable) { "" } }
-                cTap.set(Check.FAIL, err.ifEmpty { "沒有送到任何視窗" })
-                log("$desc：失敗 $err")
-            }
+            val ok = withContext(Dispatchers.IO) { try { block(s) } catch (_: Throwable) { false } }
+            if (ok) manualTaps++
+            val err = if (ok) "" else withContext(Dispatchers.IO) { try { s.lastError() } catch (_: Throwable) { "" } }
+            log("$desc：${if (ok) "已送達" else "失敗 $err"}")
         }
     }
 
@@ -318,8 +439,8 @@ private fun BgTestScreen(onBack: () -> Unit) {
         appendLine("瑪麗安助手 背景模式測試報告")
         appendLine("App ${com.nikkeauto.BuildConfig.VERSION_NAME}，Android ${Build.VERSION.RELEASE}（SDK ${Build.VERSION.SDK_INT}），${Build.MANUFACTURER} ${Build.MODEL}")
         appendLine("遊戲：${game ?: "未選"}，虛擬螢幕 ${size.w}×${size.h} dpi ${size.dpi}")
-        appendLine("Shizuku：${step}，uid=${BgClient.serverUid()}")
-        checks.forEach { appendLine("${mark(it.state)} ${it.title}  ${it.detail}") }
+        appendLine("Shizuku：$step，uid=${BgClient.serverUid()}；手動點預覽 $manualTaps 次送達")
+        (basic + auto).forEach { appendLine("${mark(it.state)} ${it.title}  ${it.detail}") }
         appendLine("---- 診斷紀錄 ----")
         logs.forEach { appendLine(it) }
     }
@@ -330,11 +451,11 @@ private fun BgTestScreen(onBack: () -> Unit) {
                 title = {
                     Column {
                         Text("背景模式測試")
-                        Text("實驗功能", style = MaterialTheme.typography.labelMedium,
+                        Text("實驗功能・不影響推圖與一鍵日常", style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "返回") } },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
             )
         },
     ) { pad ->
@@ -342,107 +463,50 @@ private fun BgTestScreen(onBack: () -> Unit) {
             Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-                Text(
-                    "背景模式讓妮姬在一塊看不見的虛擬螢幕裡執行，手機可以照常使用。這一頁只測試妮姬能不能這樣跑，" +
-                        "不會影響推圖和一鍵日常。需要 Shizuku（不用 Root）。",
-                    Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            }
-
-            // ================= 權限引導 =================
-            SectionTitle("權限引導")
-            val stepIndex = step.ordinal   // MISSING=0 … READY=3
-            StepCard(
-                1, "安裝 Shizuku",
-                status = if (stepIndex >= 1) "已安裝" else "未安裝", done = stepIndex >= 1,
-                detail = "Shizuku 是免費開源的工具，借用手機內建的偵錯功能，讓 App 取得建立虛擬螢幕和模擬點擊的權限，不需要 Root，也不會修改系統。",
-            ) {
-                if (stepIndex < 1) FilledTonalButton(onClick = {
-                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(BgClient.SHIZUKU_DOWNLOAD)))
-                }) { Text("前往下載") }
-            }
-            StepCard(
-                2, "啟動 Shizuku 服務",
-                status = when { stepIndex >= 2 -> "正在執行"; stepIndex == 1 -> "未執行"; else -> "安裝後再啟動" },
-                done = stepIndex >= 2,
-                detail = "本機是 Android ${Build.VERSION.RELEASE}，用「無線偵錯」啟動，全程只用手機，需要連著 Wi‑Fi。",
-            ) {
-                var open by remember { mutableStateOf(stepIndex == 1) }
-                TextButton(onClick = { open = !open }) {
-                    Text(if (open) "收起步驟" else "怎麼啟動")
-                    Icon(if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null)
-                }
-                if (open) {
-                    Text(
-                        "1. 設定 → 關於手機，連點「版本號」7 次，開啟開發者選項。\n" +
-                            "2. 連上 Wi‑Fi，到開發者選項開啟「無線偵錯」。\n" +
-                            "3. 打開 Shizuku，在「透過無線偵錯啟動」點「配對」，允許它的通知。\n" +
-                            "4. 回到「無線偵錯」，點「使用配對碼配對裝置」，記下 6 位數配對碼。\n" +
-                            "5. 下拉通知欄，在 Shizuku 的通知裡輸入配對碼。\n" +
-                            "6. 回到 Shizuku 點「啟動」，看到「正在執行」就完成了。\n\n" +
-                            "配對只要做一次；手機重開機後 Shizuku 會停止，要再打開它按一次「啟動」。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (stepIndex == 1) FilledTonalButton(onClick = {
-                    if (!BgClient.openShizuku(ctx)) Toast.makeText(ctx, "打不開 Shizuku", Toast.LENGTH_SHORT).show()
-                }) { Text("打開 Shizuku") }
-            }
-            StepCard(
-                3, "允許瑪麗安助手使用",
-                status = when { stepIndex >= 3 -> "已授權"; stepIndex == 2 -> "未授權"; else -> "服務執行後再授權" },
-                done = stepIndex >= 3,
-                detail = "點下面的按鈕，在跳出的視窗選「始終允許」。沒有跳出視窗的話，到 Shizuku 的「已授權的應用」手動開啟瑪麗安助手。",
-            ) {
-                if (stepIndex == 2) FilledTonalButton(onClick = { BgClient.requestPermission() }) { Text("授權") }
-            }
+            // ================= 1. 權限 =================
             if (step == BgClient.Step.READY) {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
-                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.CheckCircle, null, tint = GOOD)
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text("權限已就緒", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                if (BgClient.serverUid() == 0) "Shizuku 以 Root 模式執行" else "Shizuku 以 ADB 模式執行",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                    }
-                }
+                ReadyBar(if (BgClient.serverUid() == 0) "Root 模式" else "ADB 模式")
+            } else {
+                PermissionGuide(step)
             }
 
-            // ================= 測試 =================
-            SectionTitle("開始測試")
+            // ================= 2. 開始 / 停止 =================
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("遊戲", style = MaterialTheme.typography.labelLarge)
-                    if (games.isEmpty()) {
-                        Text("手機上找不到妮姬", color = MaterialTheme.colorScheme.error)
-                    } else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        games.forEach { (pkg, label) ->
-                            FilterChip(selected = game == pkg, onClick = { game = pkg }, enabled = !running && !busy,
-                                label = { Text(label) })
-                        }
-                    }
-                    Text("虛擬螢幕大小", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        sizes.forEach { s ->
-                            FilterChip(selected = size == s, onClick = { size = s }, enabled = !running && !busy,
-                                label = { Text(s.label) })
-                        }
-                    }
+                    var showSettings by remember { mutableStateOf(false) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("先關閉遊戲再啟動", style = MaterialTheme.typography.bodyMedium)
-                            Text("遊戲已經開著時，要先關掉才能開到虛擬螢幕上",
+                            Text("測試設定", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                (games.firstOrNull { it.first == game }?.second ?: "找不到妮姬") +
+                                    "・${size.label}" + if (forceStop) "・先關閉遊戲" else "",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
-                        Switch(checked = forceStop, onCheckedChange = { forceStop = it }, enabled = !running && !busy)
+                        TextButton(onClick = { showSettings = !showSettings }, enabled = !running && !busy) {
+                            Text(if (showSettings) "收起" else "修改")
+                        }
+                    }
+                    AnimatedVisibility(showSettings && !running) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("遊戲", style = MaterialTheme.typography.labelLarge)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                games.forEach { (pkg, label) ->
+                                    FilterChip(selected = game == pkg, onClick = { game = pkg }, label = { Text(label) })
+                                }
+                            }
+                            Text("虛擬螢幕大小", style = MaterialTheme.typography.labelLarge)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                sizes.forEach { s ->
+                                    FilterChip(selected = size == s, onClick = { size = s }, label = { Text(s.label) })
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("先關閉遊戲再啟動", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                Switch(checked = forceStop, onCheckedChange = { forceStop = it })
+                            }
+                        }
                     }
                     if (!running) {
                         Button(
@@ -462,87 +526,103 @@ private fun BgTestScreen(onBack: () -> Unit) {
                             Text("停止（遊戲回到手機螢幕）")
                         }
                     }
+                    CheckList(basic)
                 }
             }
 
-            // ================= 檢查結果 =================
-            SectionTitle("檢查結果")
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(vertical = 8.dp)) {
-                    checks.forEachIndexed { i, c ->
-                        CheckRow(c)
-                        if (i < checks.lastIndex) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                    }
-                }
-            }
-
-            // ================= 遊戲畫面 =================
-            SectionTitle("遊戲畫面")
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "這是虛擬螢幕裡的畫面。點一下畫面＝在遊戲裡點那個位置，按住拖曳＝滑動，可以用來登入和測試點擊準不準。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Box(
-                        Modifier.fillMaxWidth(0.62f).align(Alignment.CenterHorizontally)
-                            .aspectRatio(size.w / size.h.toFloat())
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.Black)
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-                            .pointerInput(displayId, size) {
-                                detectTapGestures { o ->
-                                    val x = o.x / this.size.width * size.w
-                                    val y = o.y / this.size.height * size.h
-                                    inject("點擊 (${x.toInt()}, ${y.toInt()})") { it.tap(displayId, x, y) }
-                                }
+            // ================= 3. 遊戲畫面 =================
+            if (running || preview != null) {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("虛擬螢幕畫面", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                            Text("$frames 張・亮度 $luma", style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (running && luma in 0..20 && frames > 30) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.Warning, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("畫面幾乎全黑。遊戲如果出現在手機螢幕上，代表它跑出虛擬螢幕了。",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                             }
-                            .pointerInput(displayId, size) {
-                                var sx = 0f; var sy = 0f; var ex = 0f; var ey = 0f
-                                detectDragGestures(
-                                    onDragStart = { o -> sx = o.x; sy = o.y; ex = o.x; ey = o.y },
-                                    onDrag = { ch, d -> ch.consume(); ex += d.x; ey += d.y },
-                                    onDragEnd = {
-                                        val k = size.w / this.size.width.toFloat()
-                                        val k2 = size.h / this.size.height.toFloat()
-                                        inject("滑動") { it.swipe(displayId, sx * k, sy * k2, ex * k, ey * k2, 300) }
-                                    },
-                                )
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        val p = preview
-                        if (p != null) Image(p, "遊戲畫面", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
-                        else Text(if (running) "等待畫面…" else "尚未開始", color = Color.White.copy(alpha = 0.7f))
-                    }
-                    if (running) Text("已收到 $frames 張畫面", style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.align(Alignment.CenterHorizontally))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { inject("返回鍵") { it.back(displayId) } }, enabled = running,
-                            modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Filled.Undo, null); Spacer(Modifier.width(6.dp)); Text("返回鍵")
                         }
-                        OutlinedButton(onClick = { saveShot() }, enabled = running, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Filled.PhotoCamera, null); Spacer(Modifier.width(6.dp)); Text("存截圖")
+                        Box(
+                            Modifier.fillMaxWidth(0.8f).align(Alignment.CenterHorizontally)
+                                .aspectRatio(size.w / size.h.toFloat())
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.Black)
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                                .pointerInput(displayId, size) {
+                                    detectTapGestures { o ->
+                                        val x = o.x / this.size.width * size.w
+                                        val y = o.y / this.size.height * size.h
+                                        inject("手動點擊 (${x.toInt()}, ${y.toInt()})") { it.tap(displayId, x, y) }
+                                    }
+                                }
+                                .pointerInput(displayId, size) {
+                                    var sx = 0f; var sy = 0f; var ex = 0f; var ey = 0f
+                                    detectDragGestures(
+                                        onDragStart = { o -> sx = o.x; sy = o.y; ex = o.x; ey = o.y },
+                                        onDrag = { ch, d -> ch.consume(); ex += d.x; ey += d.y },
+                                        onDragEnd = {
+                                            val kx = size.w / this.size.width.toFloat()
+                                            val ky = size.h / this.size.height.toFloat()
+                                            inject("手動滑動") { it.swipe(displayId, sx * kx, sy * ky, ex * kx, ey * ky, 300) }
+                                        },
+                                    )
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val p = preview
+                            if (p != null) Image(p, "遊戲畫面", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+                            else Text("等待畫面…", color = Color.White.copy(alpha = 0.7f))
+                        }
+                        Text("點畫面＝在遊戲裡點那個位置，拖曳＝滑動", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.CenterHorizontally))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { inject("返回鍵") { it.back(displayId) } }, enabled = running,
+                                modifier = Modifier.weight(1f)) {
+                                Icon(Icons.AutoMirrored.Filled.Undo, null); Spacer(Modifier.width(6.dp)); Text("返回鍵")
+                            }
+                            OutlinedButton(onClick = { saveShot() }, enabled = running, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Filled.PhotoCamera, null); Spacer(Modifier.width(6.dp)); Text("存截圖")
+                            }
                         }
                     }
                 }
             }
 
-            // ================= 回報 =================
-            SectionTitle("請幫忙確認")
+            // ================= 4. 自動點擊測試 =================
+            Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("讓瑪麗安助手自己點", style = MaterialTheme.typography.titleSmall)
+                    Text("瑪麗安助手讀虛擬螢幕的畫面，自己點 TOUCH TO CONTINUE 一路進到大廳；已經在大廳的話就點一下「方舟」再按返回。這一步才是真正的自動化測試。",
+                        style = MaterialTheme.typography.bodySmall)
+                    Button(
+                        onClick = { if (autoRunning) autoRunning = false else autoTest() },
+                        enabled = running,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) {
+                        if (autoRunning) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary)
+                        else Icon(Icons.Filled.AutoMode, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (autoRunning) "停止自動測試" else if (running) "開始自動點擊測試" else "先按上方的開始測試")
+                    }
+                    if (autoNow.isNotEmpty()) Text(autoNow, style = MaterialTheme.typography.labelMedium)
+                    CheckList(auto)
+                }
+            }
+
+            // ================= 5. 回報 =================
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "1. 遊戲能不能在虛擬螢幕裡登入、進到大廳？\n" +
-                            "2. 預覽畫面正常嗎？有沒有黑屏、花屏、畫面比例怪？\n" +
-                            "3. 點預覽畫面，遊戲有沒有在同一個位置反應？\n" +
-                            "4. 執行時手機能不能照常用其他 App？會不會很燙？\n" +
-                            "5. 按停止後，遊戲有沒有回到手機螢幕？\n" +
-                            "6. 有沒有跳出防外掛、偵錯模式之類的警告？",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    Text("回報結果", style = MaterialTheme.typography.titleSmall)
+                    Text("測完按下面的按鈕，把報告貼給我。也請告訴我：遊戲有沒有出現在手機螢幕上、手機燙不燙、有沒有防外掛警告。",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     FilledTonalButton(onClick = {
                         val cm = ctx.getSystemService(ClipboardManager::class.java)
                         cm.setPrimaryClip(ClipData.newPlainText("背景模式測試報告", report()))
@@ -550,100 +630,152 @@ private fun BgTestScreen(onBack: () -> Unit) {
                     }, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Filled.ContentCopy, null); Spacer(Modifier.width(8.dp)); Text("複製測試報告")
                     }
+                    Expandable("診斷紀錄（${logs.size} 行）") {
+                        Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                if (logs.isEmpty()) "（還沒有紀錄）" else logs.takeLast(80).joinToString("\n"),
+                                Modifier.padding(10.dp), fontFamily = FontFamily.Monospace, fontSize = 11.sp,
+                                lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Expandable("點擊沒反應？") {
+                        Text(
+                            "• 小米、Redmi：開發者選項開啟「USB 偵錯（安全設定）」。\n" +
+                                "• OPPO、一加、realme：開發者選項最下面開啟「停用權限監控」，再重新啟動 Shizuku。\n" +
+                                "• 測試期間不要在其他裝置登入同一個帳號。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
-
-            // ================= 診斷紀錄 =================
-            SectionTitle("診斷紀錄")
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    if (logs.isEmpty()) "（還沒有紀錄）" else logs.takeLast(80).joinToString("\n"),
-                    Modifier.padding(12.dp), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            SectionTitle("讓測試跑得順")
-            Text(
-                "• 小米、Redmi：開發者選項要開啟「USB 偵錯（安全設定）」，否則系統會擋模擬點擊。\n" +
-                    "• OPPO、一加、realme：點擊沒反應時，在開發者選項最下面開啟「停用權限監控」，再重新啟動 Shizuku。\n" +
-                    "• 遊戲登入畫面可能會短暫跳到手機螢幕上，先不要碰螢幕。\n" +
-                    "• 測試期間不要在其他裝置登入同一個帳號。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             Spacer(Modifier.height(24.dp))
         }
     }
 }
 
-private val GOOD = Color(0xFF2E7D32)
-
 private fun mark(s: Check) = when (s) {
     Check.OK -> "✓"; Check.FAIL -> "✗"; Check.RUN -> "…"; Check.IDLE -> "－"
 }
 
+/** 權限好了：只留一行。 */
 @Composable
-private fun SectionTitle(text: String) {
-    Text(text, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(top = 8.dp))
+private fun ReadyBar(mode: String) {
+    Surface(shape = RoundedCornerShape(50), color = GOOD.copy(alpha = 0.12f), modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.CheckCircle, null, tint = GOOD, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Shizuku 權限已就緒・$mode", color = GOOD, style = MaterialTheme.typography.labelLarge)
+        }
+    }
 }
 
+/** 權限沒好：三步驟引導，只展開目前這一步。 */
 @Composable
-private fun StepCard(
-    n: Int, title: String, status: String, done: Boolean, detail: String,
-    actions: @Composable () -> Unit,
-) {
+private fun PermissionGuide(step: BgClient.Step) {
+    val ctx = LocalContext.current
+    val now = step.ordinal   // MISSING=0、NOT_RUNNING=1、NOT_GRANTED=2
     Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(28.dp).clip(CircleShape)
-                        .background(if (done) GOOD else MaterialTheme.colorScheme.primary),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (done) Icon(Icons.Filled.CheckCircle, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    else Text("$n", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold)
-                }
-                Spacer(Modifier.width(12.dp))
-                Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = if (done) GOOD.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant,
-                ) {
-                    Text(status, Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (done) GOOD else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("先完成授權（只要一次）", style = MaterialTheme.typography.titleSmall)
+            Text("背景模式要靠 Shizuku 才能建立看不見的螢幕、替你點遊戲。不需要 Root，也不會修改系統。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            GuideStep(1, "安裝 Shizuku", now) {
+                FilledTonalButton(onClick = {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(BgClient.SHIZUKU_DOWNLOAD)))
+                }) { Text("前往下載") }
             }
-            if (!done) {
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                actions()
+            GuideStep(2, "啟動 Shizuku（無線偵錯）", now) {
+                Text(
+                    "1. 設定 → 關於手機，連點「版本號」7 次開啟開發者選項。\n" +
+                        "2. 連上 Wi‑Fi，在開發者選項開啟「無線偵錯」。\n" +
+                        "3. 打開 Shizuku 點「配對」，允許它的通知。\n" +
+                        "4. 在「無線偵錯」點「使用配對碼配對裝置」，把 6 位數配對碼輸入到 Shizuku 的通知裡。\n" +
+                        "5. 回到 Shizuku 點「啟動」，看到「正在執行」就好。\n" +
+                        "重開機後要再打開 Shizuku 按一次「啟動」。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FilledTonalButton(onClick = {
+                    if (!BgClient.openShizuku(ctx)) Toast.makeText(ctx, "打不開 Shizuku", Toast.LENGTH_SHORT).show()
+                }) { Text("打開 Shizuku") }
+            }
+            GuideStep(3, "允許瑪麗安助手使用", now) {
+                Text("在跳出的視窗選「始終允許」。", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FilledTonalButton(onClick = { BgClient.requestPermission() }) { Text("授權") }
             }
         }
     }
 }
 
 @Composable
-private fun CheckRow(c: CheckItem) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-            when (c.state) {
-                Check.OK -> Icon(Icons.Filled.CheckCircle, null, tint = GOOD)
-                Check.FAIL -> Icon(Icons.Filled.Error, null, tint = MaterialTheme.colorScheme.error)
-                Check.RUN -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                Check.IDLE -> Icon(Icons.Filled.RadioButtonUnchecked, null, tint = MaterialTheme.colorScheme.outline)
-            }
+private fun GuideStep(n: Int, title: String, now: Int, content: @Composable () -> Unit) {
+    val done = now >= n
+    val current = now == n - 1
+    Row(verticalAlignment = Alignment.Top) {
+        Box(
+            Modifier.size(26.dp).clip(CircleShape).background(
+                when {
+                    done -> GOOD
+                    current -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.surfaceVariant
+                }
+            ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (done) Icon(Icons.Filled.CheckCircle, null, tint = Color.White, modifier = Modifier.size(16.dp))
+            else Text("$n", fontWeight = FontWeight.Bold,
+                color = if (current) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(c.title, style = MaterialTheme.typography.bodyLarge)
-            if (c.detail.isNotEmpty()) Text(c.detail, style = MaterialTheme.typography.bodySmall,
-                color = if (c.state == Check.FAIL) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge,
+                color = if (done || current) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+            if (current) content()
         }
+    }
+}
+
+@Composable
+private fun CheckList(items: List<CheckItem>) {
+    Column {
+        items.forEachIndexed { i, c ->
+            if (i > 0) HorizontalDivider()
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                    when (c.state) {
+                        Check.OK -> Icon(Icons.Filled.CheckCircle, null, tint = GOOD)
+                        Check.FAIL -> Icon(Icons.Filled.Error, null, tint = MaterialTheme.colorScheme.error)
+                        Check.RUN -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Check.IDLE -> Icon(Icons.Filled.RadioButtonUnchecked, null, tint = MaterialTheme.colorScheme.outline)
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(c.title, style = MaterialTheme.typography.bodyMedium)
+                    if (c.detail.isNotEmpty()) Text(c.detail, style = MaterialTheme.typography.bodySmall,
+                        color = if (c.state == Check.FAIL) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Expandable(title: String, content: @Composable () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Column {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { open = !open }.padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(title, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+            Icon(if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null)
+        }
+        AnimatedVisibility(open) { content() }
     }
 }
