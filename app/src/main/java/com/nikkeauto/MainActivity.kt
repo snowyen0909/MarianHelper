@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Accessibility
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.FilterList
@@ -334,6 +335,15 @@ private fun SettingsScreen(prefs: Prefs, openA11y: () -> Unit) {
                     Icon(Icons.Filled.Description, null)
                     Spacer(Modifier.width(8.dp))
                     Text("日誌設定")
+                }
+                val ctxBg = androidx.compose.ui.platform.LocalContext.current
+                OutlinedButton(
+                    onClick = { ctxBg.startActivity(Intent(ctxBg, com.nikkeauto.bg.BgTestActivity::class.java)) },
+                    modifier = Modifier.fillMaxWidth().height(56.dp),
+                ) {
+                    Icon(Icons.Filled.Science, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("背景模式測試（實驗）")
                 }
                 Spacer(Modifier.padding(8.dp))
             }

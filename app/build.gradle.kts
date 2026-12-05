@@ -12,8 +12,8 @@ android {
         applicationId = "com.nikkeauto"
         minSdk = 30          // takeScreenshot() 需要 Android 11 以上
         targetSdk = 34
-        versionCode = 252
-        versionName = "2.5.2b"
+        versionCode = 260
+        versionName = "2.6.0b"
     }
 
     // 固定簽章：GitHub Actions 從 Secrets 解出金鑰後透過環境變數傳進來。
@@ -47,6 +47,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        aidl = true      // 背景模式（實驗）：和 Shizuku 行程裡的服務溝通
     }
 }
 
@@ -65,5 +66,9 @@ dependencies {
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+
+    // 背景模式（實驗）：用 Shizuku 取得 shell 權限，建立虛擬螢幕
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1")
 }
