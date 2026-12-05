@@ -33,7 +33,7 @@ enum class DailyTask(val key: String, val label: String, val desc: String) {
     DISPATCH("dispatch", "派遣", "全部領取、全部派遣"),
     FRIEND("friend", "好友點數", "全部贈送"),
     PAID_SHOP("paidshop", "付費商店免費禮包", "只拿每日免費禮包"),
-    SHOP("shop", "普通商店", "只拿 0 元的免費物品"),
+    SHOP("shop", "普通商店", "拿免費物品＋免費刷新再拿一次"),
     NIKKE_LV("nikkelv", "妮姬升級", "最低戰力妮姬升 1 級後等級重置"),
     ARENA("arena", "競技場", "新人競技場，只用免費次數"),
     TOWER("tower", "無盡之塔", "依星期打開放的企業塔，打輸就停止"),
@@ -273,8 +273,10 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
         if (ok != null && f.lines.none { l -> !l.isWord && l.norm.endsWith("取消") && l.box.exactCenterY() > f.h * 0.3f }) {
             tap(ok); return true
         }
-        // 「通知」小視窗（例如：無可獲得的獎勵）→ 按確認
-        if (f.has("無可獲得", "无可获得", "通知")) {
+        // 「通知」小視窗（例如：無可獲得的獎勵）→ 沒有「取消」鈕時才自動按確認，避免誤按花珠寶的確認視窗
+        if (f.has("無可獲得", "无可获得", "通知") &&
+            f.lines.none { l -> !l.isWord && l.norm.endsWith("取消") && l.box.exactCenterY() > f.h * 0.3f }
+        ) {
             f.lines.filter { !it.isWord && (it.norm.endsWith("確認") || it.norm.endsWith("确认")) && it.box.exactCenterY() > f.h * 0.4f }
                 .maxByOrNull { it.box.top }?.let { tap(it); return true }
         }
@@ -829,45 +831,115 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
         return Result.Done
     }
 
-    /** 普通商店：只買價格 0 的物品，購買視窗確認消耗資金為 0 才按購買。 */
+    /** 普通商店：領左上第一個免費物品 → 免費刷新（確認消耗 0）→ 再領一次第一個免費物品。 */
     private suspend fun shop(): Result {
         val f = lobby()
         val btn = f.exact("商店", yMin = 0.5f).firstOrNull() ?: return Result.Fail("找不到商店")
         val isShop = { fr: Frame -> fr.has("普通商店", "可隨時購買", "可随时购买", "距離商品更新", "距离商品更新", "購買全部", "购买全部") }
-        val s = tapUntil(btn, waitMs = 20_000) { isShop(it) } ?: return Result.Fail("普通商店沒有打開")
-        // 第一個商品（左上）每天免費：在「普通商店」標題下方；有「100% SALE」就用它定位
-        val sale = s.lines.firstOrNull { l ->
-            !l.isWord && l.box.exactCenterY() in s.h * 0.2f..s.h * 0.9f && l.norm.contains("100%")
-        }
-        val head = s.find("普通商店")
-        val (ix, iy) = when {
-            sale != null -> sale.box.exactCenterX() to sale.box.exactCenterY() - s.h * 0.05f
-            head != null -> head.box.left + s.w * 0.08f to head.box.bottom + s.h * 0.1f
-            else -> return Result.Fail("找不到第一個商品")
-        }
-        tapAt(ix, iy, precise = false)
-        val d = waitFor(6_000) { it.has("購買道具", "购买道具") } ?: return Result.Skip("已經買過了")
-        val cost = d.find("消耗資金", "消耗资金", "消耗")
-        // 消耗資金那一列：去掉「100%」徽章後，只剩數字 0 才算免費
-        val isFree = cost != null && run {
-            // 只看和「消耗資金」同一列（上下有重疊）的字，排除下面一列的「持有資金」
-            val row = d.lines.filter { l ->
-                !l.isWord && !l.norm.contains("持有") &&
-                    l.box.bottom > cost.box.top + cost.box.height() / 3 && l.box.top < cost.box.bottom - cost.box.height() / 3
+        tapUntil(btn, waitMs = 20_000) { isShop(it) } ?: return Result.Fail("普通商店沒有打開")
+
+        // 買左上第一個免費商品（保留原本第一格默認免費的判斷）
+        suspend fun buyFirstFree(roundLabel: String): Boolean {
+            val s = look()
+            val sale = s.lines.firstOrNull { l ->
+                !l.isWord && l.box.exactCenterY() in s.h * 0.2f..s.h * 0.9f && l.norm.contains("100%")
             }
-            val nums = row.flatMap { l ->
-                Regex("""\d+""").findAll(l.norm.replace("100%", "").replace("消耗資金", "").replace("消耗资金", "")).map { it.value }.toList()
+            val head = s.find("普通商店")
+            val (ix, iy) = when {
+                sale != null -> sale.box.exactCenterX() to sale.box.exactCenterY() - s.h * 0.05f
+                head != null -> head.box.left + s.w * 0.08f to head.box.bottom + s.h * 0.1f
+                else -> return false
             }
-            nums.isNotEmpty() && nums.all { it.toIntOrNull() == 0 }
+            act.status("普通商店：$roundLabel")
+            tapAt(ix, iy, precise = false)
+            val d = waitFor(6_000, handle = false) { it.has("購買道具", "购买道具") } ?: return false
+            val cost = d.find("消耗資金", "消耗资金", "消耗")
+            // 消耗資金那一列：去掉「100%」徽章後，沒有非 0 數字就算免費（單字 0 常漏讀）
+            val isFree = cost != null && run {
+                val row = d.lines.filter { l ->
+                    !l.isWord && !l.norm.contains("持有") &&
+                        l.box.bottom > cost.box.top + cost.box.height() / 3 && l.box.top < cost.box.bottom - cost.box.height() / 3
+                }
+                val nums = row.flatMap { l ->
+                    Regex("""\d+""").findAll(l.norm.replace("100%", "").replace("消耗資金", "").replace("消耗资金", "")).map { it.value }.toList()
+                }
+                nums.isEmpty() || nums.all { it.toIntOrNull() == 0 }
+            }
+            if (!isFree) {
+                d.exact("取消").firstOrNull()?.let { tap(it) }
+                return false
+            }
+            val buy = button(d, "購買", "购买") ?: rightOfCancel(d) ?: return false
+            tap(buy)
+            waitFor(4_000, handle = false) { rewardTitle(it) != null || it.find(*CONTINUE) != null }
+            waitFor(10_000) { it.find(*CONTINUE) == null && rewardTitle(it) == null && isShop(it) }
+            return true
         }
-        if (!isFree) {
-            d.exact("取消").firstOrNull()?.let { tap(it) }
-            return Result.Skip("不是免費的，已取消")
+
+        // 點「距離商品更新還剩」右邊的圓形刷新按鈕，確認消耗為 0（免費）才按確認
+        suspend fun tryFreeRefresh(): Boolean {
+            val cur = look()
+            val timer = cur.find("距離商品更新", "距离商品更新", "商品更新", yMin = 0.22f, yMax = 0.45f)
+            val head = cur.find("普通商店")
+            val (rx, ry) = when {
+                timer != null -> {
+                    val rightEdge = cur.lines.filter { l ->
+                        !l.isWord && kotlin.math.abs(l.box.exactCenterY() - timer.box.exactCenterY()) < cur.h * 0.025f &&
+                            l.box.exactCenterX() < cur.w * 0.72f
+                    }.maxOfOrNull { it.box.right } ?: timer.box.right
+                    rightEdge + cur.w * 0.042f to timer.box.exactCenterY()
+                }
+                head != null -> head.box.left + cur.w * 0.44f to head.box.bottom + cur.h * 0.048f
+                else -> return false
+            }
+            val isRefreshDlg = { fr: Frame ->
+                fr.has("是否更新商品", "重置購買次數", "重置购买次数")
+            }
+            act.status("普通商店：檢查免費刷新")
+            var dlg: Frame? = null
+            repeat(2) {
+                if (dlg != null) return@repeat
+                tapAt(rx, ry, precise = true)
+                dlg = waitFor(5_000, handle = false) { isRefreshDlg(it) }
+            }
+            val d = dlg ?: return false
+            val cost = d.find("消耗資金", "消耗资金", "消耗")
+            // 免費刷新必須真的讀到數字 0 且沒有其他非 0 數字（避免誤花 100 珠寶）
+            val isFreeRefresh = cost != null && run {
+                val row = d.lines.filter { l ->
+                    !l.norm.contains("持有") &&
+                        l.box.bottom > cost.box.top - cost.box.height() / 2 &&
+                        l.box.top < cost.box.bottom + cost.box.height() / 2 &&
+                        l.box.right > cost.box.left
+                }
+                val nums = row.flatMap { l ->
+                    Regex("""\d+""").findAll(l.norm.replace("消耗資金", "").replace("消耗资金", "")).map { it.value }.toList()
+                }
+                nums.isNotEmpty() && nums.all { it.toIntOrNull() == 0 }
+            }
+            if (!isFreeRefresh) {
+                act.status("普通商店：免費刷新已用過，取消")
+                d.exact("取消").firstOrNull()?.let { tap(it) }
+                waitFor(5_000, handle = false) { !isRefreshDlg(it) }
+                return false
+            }
+            val ok = button(d, "確認", "确认") ?: rightOfCancel(d) ?: run {
+                d.exact("取消").firstOrNull()?.let { tap(it) }
+                return false
+            }
+            act.status("普通商店：執行免費刷新")
+            tap(ok)
+            waitFor(8_000, handle = false) { !isRefreshDlg(it) && isShop(it) }
+            delay(1500)   // 等商品清單刷新動畫完成
+            return true
         }
-        val buy = button(d, "購買", "购买") ?: rightOfCancel(d) ?: return Result.Fail("找不到購買按鈕")
-        tap(buy)
-        waitFor(8_000) { it.find(*CONTINUE) == null && rewardTitle(it) == null && isShop(it) }
-        return Result.Done
+
+        var bought = 0
+        if (buyFirstFree("購買第 1 次免費商品")) bought++
+        if (tryFreeRefresh()) {
+            if (buyFirstFree("購買第 2 次免費商品")) bought++
+        }
+        return if (bought > 0) Result.Done else Result.Skip("今天已經買過了")
     }
 
     /** 排序下拉框的文字（遊戲字型的「戰鬥力」常被讀成「戰門力」）。 */
