@@ -16,7 +16,9 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.nikkeauto.Actions
 import com.nikkeauto.AutoService
+import com.nikkeauto.DailyProgress
 import com.nikkeauto.DailyRunner
+import com.nikkeauto.RunState
 import com.nikkeauto.DailyTask
 import com.nikkeauto.Frame
 import com.nikkeauto.IBgService
@@ -104,9 +106,11 @@ class BgTaskService : Service() {
         var finished = false
         try {
             act.log(if (only != null) "背景模式：單項測試 ${only.label}" else "背景模式：開始一鍵日常", true)
+            RunState.daily.value = DailyProgress(background = true, single = only != null)
             val err = act.prepare()
             if (err != null) {
                 summary = err
+                RunState.finish(err, stopped = true)
                 act.notify("背景模式無法開始", err)
                 return
             }
@@ -121,6 +125,7 @@ class BgTaskService : Service() {
             act.notify(if (only != null) "單項測試完成：${only.label}" else "一鍵日常完成（背景）", summary)
         } catch (e: CancellationException) {
             act.log("背景一鍵日常已停止", true)
+            RunState.update { if (it.endedAt == 0L) it.copy(endedAt = System.currentTimeMillis(), summary = "已停止", stopped = true) else it }
         } finally {
             withContext(kotlinx.coroutines.NonCancellable) {
                 // 跑完就關掉遊戲；中途停止則保留遊戲，釋放後它會回到手機螢幕
@@ -184,6 +189,9 @@ class BgActions(
     private var gameStarted = false
     private val pkg: String? = BgClient.nikkePackages(ctx).firstOrNull()?.first
     private val reader = ScreenReader()
+    private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var previewJob: Job? = null
+    private companion object { const val PREVIEW_W = 360 }
 
     /** 連上服務、建立虛擬螢幕。成功回傳 null，失敗回傳原因。 */
     suspend fun prepare(): String? {
@@ -199,10 +207,27 @@ class BgActions(
         if (id < 0) return "建立虛擬螢幕失敗：" + withContext(Dispatchers.IO) { s.lastError() }
         displayId = id
         log("虛擬螢幕 $id 建立完成（${BgTaskService.WIDTH}×${BgTaskService.HEIGHT}）")
+        RunState.manualTap = { x, y -> io.launch { tap(x, y, precise = true) } }
+        RunState.manualBack = { io.launch { back() } }
+        // 有人在看預覽時，每秒抓一張小圖
+        previewJob = io.launch {
+            while (true) {
+                if (RunState.watchers.value > 0) {
+                    val b = try { s.frame(PREVIEW_W, 70) } catch (_: Throwable) { null }
+                    if (b != null && b.isNotEmpty()) BitmapFactory.decodeByteArray(b, 0, b.size)?.let { RunState.preview.value = it }
+                }
+                delay(1000)
+            }
+        }
         return null
     }
 
     suspend fun finish(closeGame: Boolean) {
+        RunState.manualTap = null
+        RunState.manualBack = null
+        previewJob?.cancel()
+        io.cancel()
+        RunState.preview.value = null
         val s = svc ?: return
         withContext(Dispatchers.IO) {
             try {
@@ -223,6 +248,7 @@ class BgActions(
         val shot = grab(s) ?: return null
         val small = Vision.normalize(shot)
         scale = shot.width / small.width.toFloat()
+        RunState.preview.value = Bitmap.createScaledBitmap(small, PREVIEW_W, small.height * PREVIEW_W / small.width, true)
         // 左上角的小字用原解析度另外讀一次（和無障礙模式相同）
         val crop = Bitmap.createBitmap(shot, 0, 0, shot.width / 2, (shot.height * 0.4f).toInt())
         val extra = reader.read(crop).map { l ->

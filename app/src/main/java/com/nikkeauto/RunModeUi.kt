@@ -71,9 +71,12 @@ fun RunModeCard(prefs: Prefs, running: Boolean) {
         onDispose { lifecycle.removeObserver(obs) }
     }
 
-    Card(Modifier.fillMaxWidth()) {
+    Card(
+        Modifier.fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+        colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+    ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("一鍵日常的執行方式", style = MaterialTheme.typography.titleSmall,
+            Text("執行方式", style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary)
             ModeRow(!bg, "無障礙模式", "遊戲開在前景，用無障礙服務操作。設定最簡單。", enabled = !running) {
                 bg = false; prefs.bgMode = false

@@ -62,6 +62,21 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
 
     /** only != null 時只跑那一項（單項測試）。 */
     suspend fun run(only: DailyTask? = null): String {
+        val prev = RunState.daily.value
+        RunState.daily.value = DailyProgress(
+            background = act is com.nikkeauto.bg.BgActions, single = only != null,
+            startedAt = if (prev != null && prev.endedAt == 0L) prev.startedAt else System.currentTimeMillis(),
+        )
+        var summary: String? = null
+        try {
+            summary = runInner(only)
+            return summary
+        } finally {
+            RunState.finish(summary ?: "已停止", stopped = summary == null)
+        }
+    }
+
+    private suspend fun runInner(only: DailyTask?): String {
         act.status("一鍵日常：準備進入大廳")
         if (!toLobby(timeoutMs = 300_000, launch = true)) {
             snap("daily_start")
@@ -75,7 +90,9 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
         if (only == null && tasks.size < all.size) {
             report += "（接續上次：已跳過今天完成的 ${all.size - tasks.size} 項）"
         }
-        for (task in tasks) {
+        RunState.update { it.copy(plan = tasks) }
+        for ((idx, task) in tasks.withIndex()) {
+            RunState.update { it.copy(current = idx) }
             act.status("一鍵日常：${task.label}")
             val limit = when (task) {
                 DailyTask.TOWER -> 20 * 60_000L
@@ -95,6 +112,7 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
                     snap("daily_${task.key}")
                 }
             }
+            RunState.update { it.copy(results = it.results + (task to report.last())) }
             if (!toLobby(timeoutMs = 60_000)) {
                 report += "回不到大廳，後面的項目已停止"
                 snap("daily_lobby")

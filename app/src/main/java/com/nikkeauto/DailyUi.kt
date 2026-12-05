@@ -85,18 +85,13 @@ fun DailyCard(prefs: Prefs, connected: Boolean, running: Boolean, modifier: Modi
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         val bgMode = remember { prefs.bgMode }
-        Button(
-            onClick = { TaskControl.startDaily(ctx) },
-            enabled = (connected || bgMode) && !running,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Icon(Icons.Filled.PlaylistPlay, null)
-            Spacer(Modifier.width(8.dp))
-            Text(if (doneToday.isEmpty()) "開始一鍵日常" else "繼續一鍵日常（今天已完成 ${doneToday.size} 項）")
-        }
+        Text(
+            "開啟 ${enabled.values.count { it }} 項・今天已完成 ${doneToday.size} 項",
+            style = MaterialTheme.typography.labelLarge,
+        )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "長按 ≡ 拖曳排序｜▶ 只測這一項｜中斷後再按會接著做",
+                "長按 ≡ 拖曳排序・▶ 只測這一項・中斷後再開始會接著做",
                 style = MaterialTheme.typography.bodySmall,
                 color = cs.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
