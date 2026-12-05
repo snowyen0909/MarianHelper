@@ -1,5 +1,6 @@
 package com.nikkeauto.bg;
 
+import android.annotation.SuppressLint;
 import android.content.AttributionSource;
 import android.content.Context;
 import android.content.ContextWrapper;
@@ -23,6 +24,8 @@ import java.lang.reflect.Method;
  * Android 10～13 用空底座就夠了；Android 14 起輸入服務與新版 DisplayManager 會查系統服務，
  * 才借一個系統 Context 當底座（必須在有 Looper 的執行緒上第一次建立）。
  */
+// 這段程式跑在 Shizuku 的 shell 行程（app_process），不受一般 App 的隱藏 API 限制
+@SuppressLint({"BlockedPrivateApi", "DiscouragedPrivateApi", "PrivateApi", "SoonBlockedPrivateApi"})
 final class ShellContext extends ContextWrapper {
     static final String PACKAGE = "com.android.shell";
 

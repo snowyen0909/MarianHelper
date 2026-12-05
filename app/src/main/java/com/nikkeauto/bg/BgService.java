@@ -1,5 +1,6 @@
 package com.nikkeauto.bg;
 
+import android.annotation.SuppressLint;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
 import android.hardware.display.DisplayManager;
@@ -35,6 +36,8 @@ import java.util.concurrent.TimeUnit;
  * 做法參考三月七小助手（March7thAssistant，GPL-3.0）安卓版的 device-service。
  * 這裡的程式碼跑在另一個行程，不能用 App 的類別或設定，所有結果都經過 AIDL 回傳。
  */
+// 這段程式跑在 Shizuku 的 shell 行程（app_process），不受一般 App 的隱藏 API 限制
+@SuppressLint({"BlockedPrivateApi", "DiscouragedPrivateApi", "PrivateApi", "SoonBlockedPrivateApi"})
 public class BgService extends IBgService.Stub {
     // DisplayManager 隱藏的旗標
     private static final int FLAG_SUPPORTS_TOUCH = 1 << 6;
