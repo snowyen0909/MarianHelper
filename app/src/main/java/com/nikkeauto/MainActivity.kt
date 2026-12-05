@@ -172,6 +172,7 @@ private fun SettingsScreen(prefs: Prefs, openA11y: () -> Unit) {
         when (tab) {
             // ---------- 首頁：開始推圖／HUD 開關／一鍵日常／日誌 ----------
             0 -> Column(page, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val homeCtxTop = androidx.compose.ui.platform.LocalContext.current
                 if (!connected) {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
@@ -179,7 +180,8 @@ private fun SettingsScreen(prefs: Prefs, openA11y: () -> Unit) {
                     ) {
                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                "無障礙服務未啟用，請先開啟「瑪麗安助手 MarianHelper」。",
+                                if (prefs.bgMode) "無障礙服務未啟用：自動推圖需要它；背景模式的一鍵日常不需要。"
+                                else "無障礙服務未啟用，請先開啟「瑪麗安助手 MarianHelper」。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.weight(1f),
                             )
@@ -191,8 +193,11 @@ private fun SettingsScreen(prefs: Prefs, openA11y: () -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     // 開始推圖：先跳到妮姬再開始
                     Button(
-                        onClick = { AutoService.instance?.let { if (!running) it.jumpToGame(); it.toggle() } },
-                        enabled = connected,
+                        onClick = {
+                            if (com.nikkeauto.bg.BgTaskService.running.value) TaskControl.stop(homeCtxTop)
+                            else AutoService.instance?.let { if (!running) it.jumpToGame(); it.toggle() }
+                        },
+                        enabled = connected || com.nikkeauto.bg.BgTaskService.running.value,
                         colors = if (running) ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.errorContainer,
                             contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -215,16 +220,25 @@ private fun SettingsScreen(prefs: Prefs, openA11y: () -> Unit) {
                     }
                 }
                 // 一鍵日常：先跳到妮姬再開始
+                val homeCtx = androidx.compose.ui.platform.LocalContext.current
+                val bgRunning by com.nikkeauto.bg.BgTaskService.running.collectAsState()
+                val bgMode = remember(tab) { prefs.bgMode }
                 OutlinedButton(
-                    onClick = { AutoService.instance?.startDaily() },
-                    enabled = connected && !running,
+                    onClick = {
+                        if (bgRunning) TaskControl.stop(homeCtx) else TaskControl.startDaily(homeCtx)
+                    },
+                    enabled = bgRunning || ((connected || bgMode) && !running),
                     modifier = Modifier.fillMaxWidth().height(56.dp),
                 ) {
-                    Icon(Icons.Filled.PlaylistPlay, null)
+                    Icon(if (bgRunning) Icons.Filled.Stop else Icons.Filled.PlaylistPlay, null)
                     Spacer(Modifier.width(8.dp))
-                    Text("一鍵日常")
+                    Text(when {
+                        bgRunning -> "停止背景一鍵日常"
+                        bgMode -> "一鍵日常（背景模式）"
+                        else -> "一鍵日常"
+                    })
                 }
-                if (connected) {
+                if (connected || prefs.bgMode) {
                     Text(
                         "目前狀態：$status",
                         style = MaterialTheme.typography.bodySmall,
@@ -289,6 +303,7 @@ private fun SettingsScreen(prefs: Prefs, openA11y: () -> Unit) {
                 page.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
+                RunModeCard(prefs, running)
                 Card(Modifier.fillMaxWidth()) {
                     Text(
                         "懸浮窗",
@@ -335,15 +350,6 @@ private fun SettingsScreen(prefs: Prefs, openA11y: () -> Unit) {
                     Icon(Icons.Filled.Description, null)
                     Spacer(Modifier.width(8.dp))
                     Text("日誌設定")
-                }
-                val ctxBg = androidx.compose.ui.platform.LocalContext.current
-                OutlinedButton(
-                    onClick = { ctxBg.startActivity(Intent(ctxBg, com.nikkeauto.bg.BgTestActivity::class.java)) },
-                    modifier = Modifier.fillMaxWidth().height(56.dp),
-                ) {
-                    Icon(Icons.Filled.Science, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("背景模式測試（實驗）")
                 }
                 Spacer(Modifier.padding(8.dp))
             }

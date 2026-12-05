@@ -367,6 +367,11 @@ public class BgService extends IBgService.Stub {
     }
 
     @Override
+    public void stopGame(String pkg) {
+        sh("am force-stop " + pkg);
+    }
+
+    @Override
     public String lastError() {
         return lastError;
     }

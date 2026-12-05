@@ -84,9 +84,10 @@ fun DailyCard(prefs: Prefs, connected: Boolean, running: Boolean, modifier: Modi
     var dragOffset by remember { mutableFloatStateOf(0f) }
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val bgMode = remember { prefs.bgMode }
         Button(
-            onClick = { AutoService.instance?.startDaily() },
-            enabled = connected && !running,
+            onClick = { TaskControl.startDaily(ctx) },
+            enabled = (connected || bgMode) && !running,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Icon(Icons.Filled.PlaylistPlay, null)
@@ -197,8 +198,8 @@ fun DailyCard(prefs: Prefs, connected: Boolean, running: Boolean, modifier: Modi
                         }
                         Switch(checked = on, onCheckedChange = { enabled[t] = it; prefs.setDailyEnabled(t, it) })
                         IconButton(
-                            onClick = { AutoService.instance?.let { it.jumpToGame(); it.runDaily(t) } },
-                            enabled = connected && !running,
+                            onClick = { TaskControl.startDaily(ctx, t) },
+                            enabled = (connected || bgMode) && !running,
                             modifier = Modifier.size(40.dp),
                         ) {
                             Icon(Icons.Filled.PlayCircleOutline, "只測試這一項", tint = cs.primary)

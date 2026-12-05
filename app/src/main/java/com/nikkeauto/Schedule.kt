@@ -55,7 +55,7 @@ class ScheduleReceiver : BroadcastReceiver() {
             ctx.startActivity(i)
         } catch (_: Exception) {
             // 某些系統不允許背景開畫面，就直接開始（螢幕需亮著）
-            AutoService.instance?.let { it.scheduledStart() }
+            TaskControl.scheduledStart(ctx)
         }
     }
 }
@@ -79,7 +79,7 @@ class WakeActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 26) km.requestDismissKeyguard(this, null)
         Handler(Looper.getMainLooper()).postDelayed({
             // 無障礙服務沒開時無法執行，只能放棄這次
-            AutoService.instance?.scheduledStart()
+            TaskControl.scheduledStart(this)
             finish()
         }, 1500)
     }

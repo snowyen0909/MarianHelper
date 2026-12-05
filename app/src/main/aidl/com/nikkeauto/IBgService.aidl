@@ -28,4 +28,7 @@ interface IBgService {
     String release() = 9;
 
     String lastError() = 10;
+
+    /** 關閉遊戲（一鍵日常跑完時用）。 */
+    void stopGame(String pkg) = 11;
 }
