@@ -15,7 +15,7 @@ object TaskControl {
 
     /** only = null 跑整套；指定一項就是單項測試。 */
     fun startDaily(ctx: Context, only: DailyTask? = null) {
-        if (AutoService.running.value) return
+        if (AutoService.running.value || BgTaskService.running.value) return
         RunState.daily.value = DailyProgress(background = bgMode(ctx), single = only != null)
         if (bgMode(ctx)) {
             BgTaskService.start(ctx, only)

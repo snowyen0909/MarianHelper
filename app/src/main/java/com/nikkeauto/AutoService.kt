@@ -117,12 +117,15 @@ class AutoService : AccessibilityService(), Actions, HudCallbacks {
         val now = pkg.contains("nikke", ignoreCase = true)
         if (now == inGame) return
         inGame = now
-        if (!now && running.value) {
+        // 背景模式時遊戲在虛擬螢幕上，前景是哪個 App 都和它無關
+        if (!now && running.value && !com.nikkeauto.bg.BgTaskService.running.value) {
             // 離開遊戲 8 秒後還沒回來才停止（遊戲啟動、登入時會短暫切到別的畫面）
             val stamp = System.currentTimeMillis()
             leaveStamp = stamp
             main.postDelayed({
-                if (!inGame && leaveStamp == stamp && running.value && System.currentTimeMillis() > graceUntil) {
+                if (!inGame && leaveStamp == stamp && running.value && System.currentTimeMillis() > graceUntil &&
+                    !com.nikkeauto.bg.BgTaskService.running.value
+                ) {
                     stopBot()
                     status("已離開遊戲，腳本已停止")
                 }
@@ -218,6 +221,7 @@ class AutoService : AccessibilityService(), Actions, HudCallbacks {
 
     fun startBot() {
         if (loop?.isActive == true) return
+        if (com.nikkeauto.bg.BgTaskService.running.value) { status("背景模式正在跑一鍵日常，請先停止它"); return }
         onStartRun()
         val bot = Bot(prefs, this)
         running.value = true
@@ -246,6 +250,7 @@ class AutoService : AccessibilityService(), Actions, HudCallbacks {
     /** only != null 時只跑那一項（App 上的單項測試）。 */
     fun runDaily(only: DailyTask?) {
         if (loop?.isActive == true) return
+        if (com.nikkeauto.bg.BgTaskService.running.value) { status("背景模式正在跑一鍵日常，請先停止它"); return }
         onStartRun()
         running.value = true
         hudExpanded = false
@@ -272,6 +277,8 @@ class AutoService : AccessibilityService(), Actions, HudCallbacks {
         setKeepScreenOn(false)
         loop?.cancel()
         loop = null
+        // 背景一鍵日常不歸無障礙服務管，它還在跑就維持「執行中」
+        if (com.nikkeauto.bg.BgTaskService.running.value) return
         running.value = false
         status("已停止")
     }

@@ -233,7 +233,9 @@ private fun BigButton(text: String, icon: ImageVector, dark: Boolean = false, en
 private fun HomeTab(prefs: Prefs, resumeTick: Int, modifier: Modifier, openA11y: () -> Unit, goTab: (Int) -> Unit) {
     val ctx = LocalContext.current
     val connected by AutoService.connected.collectAsState()
-    val running by AutoService.running.collectAsState()
+    val a11yRunning by AutoService.running.collectAsState()
+    val bgRunning by BgTaskService.running.collectAsState()
+    val running = a11yRunning || bgRunning
     val prog by RunState.daily.collectAsState()
     val bgMode = remember(resumeTick) { prefs.bgMode }
     val shizuku = remember(resumeTick) { BgClient.step(ctx) }
