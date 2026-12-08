@@ -380,7 +380,7 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
 
     /** 用圖片比對找彈窗的 X 鈕。 */
     private fun findCloseX(f: Frame, x0: Float = 0.5f, y0: Float = 0.03f, x1: Float = 1f, y1: Float = 0.8f): Vision.Pt? =
-        listOf("close_blue", "close_dark", "close_white", "close_banner")
+        listOf("close_blue", "close_dark", "close_white", "close_banner", "close_round")
             .mapNotNull { Templates.find(f.bmp, it, x0, y0, x1, y1) }
             .filter { it.score >= 0.8f }
             .maxByOrNull { it.score }
@@ -478,19 +478,20 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
         var prev: Bitmap? = null
         var still = 0
         var stillAction = 0
+        var idle = 0
         while (System.currentTimeMillis() < end) {
             val f = look()
             lastFrame = f
             if (isLobby(f)) return true
-            if (handleCommon(f)) { still = 0; continue }
-            if (handleReturnEvent(f)) { still = 0; continue }
+            if (handleCommon(f)) { still = 0; idle = 0; continue }
+            if (handleReturnEvent(f)) { still = 0; idle = 0; continue }
 
             // 有返回鍵：點右邊的房子圖示直接回大廳
             val back = f.find("返回", yMin = 0.85f)
             if (back != null) {
                 tapAt(back.box.exactCenterX() + f.w * 0.14f, back.box.exactCenterY())
                 delay(1500)
-                still = 0
+                still = 0; idle = 0
                 continue
             }
             // 已知標題的視窗：點 X
@@ -498,7 +499,7 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
             if (title != null) {
                 val dy = if (title.norm == "MISSION") -f.h * 0.035f else 0f
                 closePopup(f, title, dy)
-                still = 0
+                still = 0; idle = 0
                 continue
             }
             // 不認得的彈窗：用圖片比對找 X
@@ -506,7 +507,17 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
             if (x != null) {
                 act.status("一鍵日常：關閉彈窗")
                 tapAt(x.x, x.y)
-                still = 0
+                still = 0; idle = 0
+                continue
+            }
+            // 畫面一直在動（有動畫的活動視窗）但什麼都認不出：約 8 秒後按返回鍵
+            idle++
+            if (idle >= 8) {
+                act.status("一鍵日常：關閉認不出的視窗")
+                act.back()
+                idle = 0
+                prev = null
+                delay(1500)
                 continue
             }
             // 畫面真的沒變化一段時間才介入：有文字的畫面約 3 秒按返回；字很少的畫面（像模糊的領獎頁）約 5 秒輪流點空白處與返回
