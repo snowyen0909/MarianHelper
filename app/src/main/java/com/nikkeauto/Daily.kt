@@ -415,6 +415,7 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
         act.launchGame()
         val end = System.currentTimeMillis() + timeoutMs
         var touched = false
+        var touchedAt = 0L
         var titleSeen = 0
         while (System.currentTimeMillis() < end) {
             val f = look()
@@ -429,13 +430,30 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
                     act.status("登入：點擊進入遊戲")
                     tap(touch)
                     touched = true
+                    touchedAt = System.currentTimeMillis()
                     delay(3000)
                 }
+                // 進遊戲後先跳出的公告／活動視窗（會蓋住大廳按鈕）：交給 toLobby 關
+                (touched && (popupTitle(f) != null || findCloseX(f) != null)) ||
+                    f.exact("大廳", "大厅", yMin = 0.9f).isNotEmpty() -> {
+                    act.status("登入：已進入遊戲，關閉公告")
+                    return true
+                }
+                // 標題畫面上的公告（還沒點 TOUCH）：先關掉再點
+                !touched && (popupTitle(f) != null || findCloseX(f) != null) -> {
+                    act.status("登入：關閉標題畫面的公告")
+                    val x = findCloseX(f)
+                    if (x != null) tapAt(x.x, x.y) else act.back()
+                    delay(1500)
+                }
+                // 點過 TOUCH 後讀取超過 60 秒都沒認出畫面：也交給 toLobby 處理
+                touched && System.currentTimeMillis() - touchedAt > 60_000 -> return true
                 // 字讀不到但標題畫面已經停住 3 次（約 5 秒）：直接點畫面中下方
                 titleSeen >= 3 -> {
                     act.status("登入：點擊進入遊戲")
                     tapAt(f.w * 0.5f, f.h * 0.78f, precise = false)
                     touched = true
+                    touchedAt = System.currentTimeMillis()
                     titleSeen = 0
                     delay(3000)
                 }
