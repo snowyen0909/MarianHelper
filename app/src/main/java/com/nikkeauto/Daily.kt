@@ -35,7 +35,7 @@ enum class DailyTask(val key: String, val label: String, val desc: String) {
     PAID_SHOP("paidshop", "付費商店免費禮包", "只拿每日免費禮包"),
     SHOP("shop", "普通商店", "拿免費物品＋免費刷新再拿一次"),
     BODY_SHOP("bodyshop", "軀體標籤商店", "購買第一格折扣商品（按 MAX 買滿）"),
-    NIKKE_LV("nikkelv", "妮姬升級", "最低戰力妮姬升 1 級後等級重置"),
+    NIKKE_LV("nikkelv", "妮姬升級", "最低戰力妮姬（≤10級先重置）升 1 級後等級重置"),
     ARENA("arena", "競技場", "新人競技場，只用免費次數"),
     TOWER("tower", "無盡之塔", "依星期打開放的企業塔，打輸就停止"),
     INTERCEPT("intercept", "攔截戰", "每天 3 次；快速戰鬥按 MAX 一次掃完，否則進入戰鬥"),
@@ -559,6 +559,21 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
                 (c.box.left + f.w * 0.36f).toInt(), c.box.top, (c.box.right + f.w * 0.36f).toInt(), c.box.bottom))
         }
 
+    /** 批量快速戰鬥彈窗的確認鈕（「進行戰鬥」／「確認」），限定與「取消」同一列，避免誤點背景變暗的「快速戰鬥」。 */
+    private fun batchConfirmButton(f: Frame): TextLine? {
+        val cancel = f.lines.filter { l ->
+            !l.isWord && l.norm.endsWith("取消") && l.box.exactCenterY() in f.h * 0.55f..f.h * 0.85f
+        }.maxByOrNull { it.box.top }
+        val yLo = cancel?.let { it.box.exactCenterY() - f.h * 0.06f } ?: (f.h * 0.62f)
+        val yHi = cancel?.let { it.box.exactCenterY() + f.h * 0.06f } ?: (f.h * 0.82f)
+        return f.lines.filter { l ->
+            !l.isWord && l.box.exactCenterY() in yLo..yHi &&
+                (cancel == null || l.box.exactCenterX() > cancel.box.exactCenterX()) &&
+                !l.norm.contains("快速戰") && !l.norm.contains("快速战") &&
+                (l.norm.contains("進行戰") || l.norm.contains("进行战") || l.norm.endsWith("確認") || l.norm.endsWith("确认"))
+        }.maxByOrNull { it.box.right } ?: rightOfCancel(f)
+    }
+
     private suspend fun lobby(): Frame {
         val end = System.currentTimeMillis() + 25_000
         var prev: Frame? = null
@@ -1019,7 +1034,18 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
         return sy / n > (top + bot) / 2f
     }
 
-    /** 妮姬升級：排序改成戰鬥力由低到高 → 第一隻（必須是 LV.1）升 1 級 → 等級重置拿回材料。 */
+    /** 讀取妮姬詳細頁目前等級（例如 LV.1/80 → 1）。 */
+    private fun parseNikkeLevel(fr: Frame): Int? {
+        val lvRe = Regex("""LV\.?(\d{1,3})/\d+""")
+        val bareRe = Regex("""^(\d{1,3})/(80|100|120|140|160|180|200)$""")
+        return fr.lines.filter { it.box.exactCenterY() < fr.h * 0.55f }
+            .firstNotNullOfOrNull { l -> lvRe.find(l.norm)?.groupValues?.get(1)?.toIntOrNull() }
+            ?: fr.lines.firstNotNullOfOrNull { l -> lvRe.find(l.norm)?.groupValues?.get(1)?.toIntOrNull() }
+            ?: fr.lines.filter { it.box.exactCenterY() < fr.h * 0.5f }
+                .firstNotNullOfOrNull { l -> bareRe.matchEntire(l.norm)?.groupValues?.get(1)?.toIntOrNull() }
+    }
+
+    /** 妮姬升級：排序改成戰鬥力由低到高 → 第一隻 LV.1 直接升級再重置；LV.2～10 先重置回 LV.1 再升級再重置；超過 10 級跳過。 */
     private suspend fun nikkeLevel(): Result {
         val f = lobby()
         val btn = f.exact("妮姬", yMin = 0.9f).firstOrNull() ?: return Result.Fail("找不到妮姬按鈕")
@@ -1033,12 +1059,6 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
             fr.find("等級重置", "等级重置") != null || fr.lines.any { l -> l.norm.contains("升級") && l.norm.contains("LV") } ||
                 fr.has("STATUS", "EQUIPMENT")
         }
-        val isLv1 = { fr: Frame ->
-            fr.lines.any { l ->
-                Regex("""LV\.?1/\d""").containsMatchIn(l.norm) ||
-                    (l.box.exactCenterY() < fr.h * 0.5f && Regex("""^1/(80|100|120|140|160|180|200)$""").matches(l.norm))
-            }
-        }
 
         // 先切換排序（▼ 變 ▲，等級低的排前面）
         list = toggleSort(list) ?: return Result.Fail("切換排序失敗")
@@ -1047,11 +1067,22 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
             // 第一張卡：排序框左下方
             val d = tapUntil(list.w * 0.13f, sort.box.exactCenterY() + list.w * 0.33f, waitMs = 10_000) { isDetail(it) }
                 ?: return Result.Fail("妮姬詳細頁沒有打開")
-            if (isLv1(d)) return upgradeAndReset(d)
-            if (attempt == 1) return Result.Skip("第一隻不是 LV.1，為了安全不升級")
+            val lv = parseNikkeLevel(d)
+            if (lv == 1) return upgradeAndReset(d)
+            if (lv != null && lv in 2..10) {
+                if (!resetNikkeLevel("妮姬升級：目前 Lv.$lv（≤ 10 級），先等級重置")) {
+                    return Result.Fail("升級前等級重置失敗")
+                }
+                val dAfter = waitFor(8_000) { isDetail(it) } ?: look()
+                return upgradeAndReset(dAfter)
+            }
+            if (attempt == 1) {
+                val why = lv?.let { "第一隻等級為 Lv.$it（超過 10 級），為了安全不升級" } ?: "讀不到第一隻等級，為了安全不升級"
+                return Result.Skip(why)
+            }
 
-            // 不是 LV.1：回列表，切換一次排序方向（點箭頭 → 點戰鬥力 → 點箭頭）再試
-            act.status("妮姬升級：第一隻不是 LV.1，切換排序")
+            // 超過 10 級或讀不到：回列表，切換一次排序方向再試
+            act.status("妮姬升級：第一隻等級不符合，切換排序")
             act.back(); delay(1500)
             list = waitFor(10_000) { isList(it) } ?: return Result.Fail("回不到妮姬列表")
             list = toggleSort(list) ?: return Result.Fail("切換排序失敗")
@@ -1123,16 +1154,28 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
         if (title != null) closeDialogX(after, title)
         delay(1000)
 
-        val isReset = { fr: Frame -> fr.lines.any { !it.isWord && (it.norm.contains("等級重置") || it.norm.contains("等级重置")) && it.box.exactCenterY() < fr.h * 0.5f } }
-        val det = waitFor(8_000) { isReset(it) && button(it, "升級", "升级", yMin = 0.5f) == null } ?: return Result.Fail("找不到等級重置")
-        act.status("妮姬升級：等級重置")
+        if (!resetNikkeLevel()) return Result.Fail("找不到等級重置")
+        return Result.Done
+    }
+
+    /** 妮姬詳細頁：點等級旁的「等級重置」→ 確認視窗按「等級重置」→ 點掉獎勵畫面。 */
+    private suspend fun resetNikkeLevel(statusMsg: String = "妮姬升級：等級重置"): Boolean {
+        val isReset = { fr: Frame ->
+            fr.lines.any { !it.isWord && (it.norm.contains("等級重置") || it.norm.contains("等级重置")) && it.box.exactCenterY() < fr.h * 0.5f }
+        }
+        val det = waitFor(8_000) { isReset(it) && button(it, "升級", "升级", yMin = 0.5f) == null } ?: return false
+        act.status(statusMsg)
         val chip = det.lines.first { !it.isWord && (it.norm.contains("等級重置") || it.norm.contains("等级重置")) && it.box.exactCenterY() < det.h * 0.5f }
-        val r = tapUntil(chip, waitMs = 6_000) { button(it, "等級重置", "等级重置", yMin = 0.5f) != null }
-            ?: return Result.Fail("重置視窗沒有打開")
+        val r = tapUntil(chip, waitMs = 6_000) { button(it, "等級重置", "等级重置", yMin = 0.5f) != null } ?: return false
         tap(button(r, "等級重置", "等级重置", yMin = 0.5f)!!)
         // 領取獎勵畫面由 handleCommon 點掉
-        waitFor(8_000) { it.find(*CONTINUE) == null && button(it, "等級重置", "等级重置", yMin = 0.5f) == null }
-        return Result.Done
+        waitFor(3_000, handle = false) { rewardTitle(it) != null || it.find(*CONTINUE) != null }
+        waitFor(8_000) {
+            it.find(*CONTINUE) == null && rewardTitle(it) == null &&
+                button(it, "等級重置", "等级重置", yMin = 0.5f) == null
+        }
+        delay(600)
+        return true
     }
 
     /** 進方舟裡的某個設施（競技場、無限之塔）。 */
@@ -1181,11 +1224,26 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
             ?: champ?.let { it.box.exactCenterY() - a.h * 0.12f } ?: (a.h * 0.5f)
         val inRookie = { fr: Frame -> fr.has("ROOKIEARENA", "新人競技場", "新人竞技场") && !fr.has("SPECIALARENA", "特殊競技場", "特殊竞技场") &&
             fr.lines.any { l -> !l.isWord && (l.norm.contains("進入戰") || l.norm.contains("进入战")) } }
+        val seasonEnded = { fr: Frame ->
+            fr.has("賽季已結束", "赛季已结束", "敬請期待下個賽季", "敬请期待下个赛季")
+        }
         var entered = false
+        var ended = false
         repeat(3) {
-            if (entered) return@repeat
+            if (entered || ended) return@repeat
             tapAt(rx, ry, precise = false)
-            val r = waitFor(10_000) { inRookie(it) || it.has("SPECIALARENA", "特殊競技場", "特殊竞技场") }
+            val r = waitFor(10_000) { fr ->
+                if (ended || seasonEnded(fr)) {
+                    ended = true
+                    true
+                } else {
+                    inRookie(fr) || fr.has("SPECIALARENA", "特殊競技場", "特殊竞技场")
+                }
+            }
+            if (ended) {
+                act.status("競技場：賽季已結束，跳過")
+                return Result.Skip("競技場賽季已結束")
+            }
             when {
                 r == null -> {}
                 inRookie(r) -> entered = true
@@ -1585,14 +1643,12 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
                         if (maxBtn != null) {
                             act.status("攔截戰：快速戰鬥按 MAX（一次掃 $modalTotal 次）")
                             tap(maxBtn)
+                            delay(400)
                             usedThisTurn = modalTotal
                             curQ = look()
                         }
                     }
-                    val okBtn = curQ.lines.filter { l ->
-                        !l.isWord && l.box.exactCenterY() > curQ.h * 0.5f &&
-                            (l.norm.contains("進行戰") || l.norm.contains("进行战") || l.norm.endsWith("確認") || l.norm.endsWith("确认") || l.norm.contains("快速戰"))
-                    }.maxByOrNull { it.box.right } ?: rightOfCancel(curQ)
+                    val okBtn = batchConfirmButton(curQ)
                     okBtn?.let { tap(it) }
                 }
                 done = true
@@ -1697,24 +1753,35 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
 
     // =============== 軀體標籤商店 ===============
 
-    /** 軀體標籤商店：百貨商店 → 左側第 2 分頁 → 第一格固定為折扣商品 → MAX → 購買。 */
+    /** 軀體標籤商店：百貨商店 → 找左側鑽石分頁（有聯盟在第 3 格、無聯盟在第 2 格）→ 第一格折扣商品 → MAX → 購買。 */
     private suspend fun bodyShop(): Result {
         val f = lobby()
         val btn = f.exact("商店", yMin = 0.5f).firstOrNull() ?: return Result.Fail("找不到商店")
         val isAnyShop = { fr: Frame ->
-            fr.has("普通商店", "軀體標籤商店", "躯体标签商店", "百貨商店", "百货商店", "距離商品更新", "距离商品更新")
+            fr.has("普通商店", "軀體標籤商店", "躯体标签商店", "聯盟商店", "联盟商店", "百貨商店", "百货商店", "距離商品更新", "距离商品更新")
         }
         val isBody = { fr: Frame ->
             fr.has("軀體標籤商店", "躯体标签商店", "軀體標籤", "躯体标签")
         }
         var s = tapUntil(btn, waitMs = 20_000) { isAnyShop(it) } ?: return Result.Fail("商店沒有打開")
         if (!isBody(s)) {
-            val timer = s.find("距離商品更新", "距离商品更新", "商品更新", yMin = 0.25f, yMax = 0.45f)
-            val head = s.find("普通商店", "軀體標籤商店", "躯体标签商店", yMin = 0.2f, yMax = 0.4f)
-            val tabY = timer?.box?.exactCenterY() ?: head?.let { it.box.exactCenterY() + s.w * 0.135f } ?: (s.h * 0.365f)
-            act.status("軀體標籤商店：切換分頁")
-            s = tapUntil(s.w * 0.075f, tabY, tries = 3, waitMs = 8_000, precise = true) { isBody(it) }
-                ?: return Result.Fail("切不到軀體標籤商店")
+            delay(600)
+            val cur = look()
+            // 優先用鑽石分頁圖示比對（不受是否有聯盟商店影響）
+            val tabPic = Templates.find(cur.bmp, "body_shop_tab", 0f, 0.25f, 0.18f, 0.65f)?.takeIf { it.score >= 0.78f }
+            if (tabPic != null) {
+                act.status("軀體標籤商店：點擊鑽石分頁")
+                s = tapUntil(tabPic.x, tabPic.y, tries = 2, waitMs = 6_000, precise = true) { isBody(it) } ?: look()
+            }
+            if (!isBody(s)) {
+                // 備援：先試第 3 格（有聯盟），再試第 2 格（無聯盟）
+                for (ty in listOf(s.h * 0.445f, s.h * 0.375f)) {
+                    if (isBody(s)) break
+                    act.status("軀體標籤商店：切換分頁")
+                    s = tapUntil(s.w * 0.072f, ty, tries = 2, waitMs = 5_000, precise = true) { isBody(it) } ?: look()
+                }
+            }
+            if (!isBody(s)) return Result.Fail("切不到軀體標籤商店")
         }
         delay(800)
         val b = look()
@@ -1758,49 +1825,74 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
 
     // =============== 常駐 PASS：ROAD TO VILLAIN（德雷克之路） ===============
 
-    /** ROAD TO VILLAIN：展開大廳左側 → 任務（每日／週／成就）全部領取 → 獎勵全部領取。 */
+    /** ROAD TO VILLAIN：展開大廳左側「查看更多」→ 任務（每日／週／成就）全部領取 → 獎勵全部領取。 */
     private suspend fun roadToVillain(): Result {
         var cur = lobby()
         val findEntry = { fr: Frame ->
             fr.lines.firstOrNull { l ->
-                !l.isWord && l.box.exactCenterX() < fr.w * 0.32f &&
-                    (l.norm.contains("VILLAIN") || l.norm.contains("ROADTO"))
+                !l.isWord && l.box.exactCenterX() < fr.w * 0.34f &&
+                    (l.norm.contains("VILLAIN") || l.norm.contains("ROADTO") || l.norm.contains("德雷克"))
+            }
+        }
+        val isExpanded = { fr: Frame ->
+            fr.lines.any { l ->
+                !l.isWord && l.box.exactCenterX() < fr.w * 0.34f &&
+                    (l.norm.contains("MENU") || l.norm.contains("故事時間線") || l.norm.contains("故事时间线") ||
+                        l.norm.contains("意外篇") || l.norm.contains("DAYBYDAY") || l.norm.contains("ALICE") || l.norm.contains("DIARY"))
             }
         }
         var entry = findEntry(cur)
-        if (entry == null) {
+        if (entry == null && !isExpanded(cur)) {
             val more = cur.lines.firstOrNull { l ->
-                !l.isWord && l.box.exactCenterX() < cur.w * 0.28f &&
-                    l.box.exactCenterY() in cur.h * 0.2f..cur.h * 0.75f &&
-                    (l.norm.contains("查看更多") || l.norm.contains("MENU"))
+                !l.isWord && l.box.exactCenterX() < cur.w * 0.30f &&
+                    l.box.exactCenterY() in cur.h * 0.18f..cur.h * 0.78f &&
+                    l.norm.contains("查看更多")
             }
             if (more != null) {
-                act.status("德雷克之路：展開左側選單")
-                tap(more)
-                delay(800)
+                act.status("德雷克之路：點開查看更多")
+                // 點圖示偏上方避免點偏，等左側活動欄展開
+                cur = tapUntil(more.box.exactCenterX(), more.box.exactCenterY() - cur.w * 0.03f, tries = 3, waitMs = 6_000) {
+                    findEntry(it) != null || isExpanded(it)
+                } ?: look()
+                delay(600)
                 cur = look()
                 entry = findEntry(cur)
             }
         }
         if (entry == null) {
             // 往下滑動左側活動欄再找一次
-            act.swipe(cur.w * 0.11f, cur.h * 0.62f, cur.w * 0.11f, cur.h * 0.26f, 400)
+            act.swipe(cur.w * 0.10f, cur.h * 0.65f, cur.w * 0.10f, cur.h * 0.28f, 400)
             delay(1000)
             cur = look()
             entry = findEntry(cur)
         }
-        if (entry == null) return Result.Skip("找不到 ROAD TO VILLAIN（可能已全部完成）")
-
         val isRtv = { fr: Frame ->
-            fr.has("購買等級", "购买等级") || (fr.has("獎勵", "奖励") && fr.has("任務", "任务") && fr.has("全部領取", "全部领取"))
+            !fr.has("MISSIONPASS", "指揮官通行證", "指挥官通行证") &&
+                (fr.has("ROADTOVILLAIN", "VILLAIN") ||
+                    fr.has("購買等級", "购买等级") ||
+                    (fr.has("獎勵", "奖励") && fr.has("任務", "任务") && fr.has("全部領取", "全部领取")))
         }
-        act.status("德雷克之路：開啟活動視窗")
-        var modal = tapUntil(entry, tries = 3, waitMs = 10_000) { isRtv(it) }
-            ?: return Result.Fail("ROAD TO VILLAIN 視窗沒有打開")
+        var modal: Frame? = null
+        if (entry != null) {
+            act.status("德雷克之路：開啟活動視窗")
+            modal = tapUntil(entry, tries = 3, waitMs = 10_000) { isRtv(it) }
+        } else {
+            // 備援：英文小字讀不到時，常排在 ALICE DIARY 正下方
+            val alice = cur.lines.firstOrNull { l ->
+                !l.isWord && l.box.exactCenterX() < cur.w * 0.32f &&
+                    l.box.exactCenterY() < cur.h * 0.76f &&
+                    (l.norm.contains("ALICE") || l.norm.contains("DIARY"))
+            }
+            if (alice != null) {
+                act.status("德雷克之路：從 ALICE 下方嘗試開啟")
+                modal = tapUntil(alice.box.exactCenterX(), alice.box.bottom + cur.w * 0.11f, tries = 2, waitMs = 6_000) { isRtv(it) }
+            }
+        }
+        if (modal == null) return Result.Skip("找不到 ROAD TO VILLAIN（可能已全部完成）")
 
         suspend fun claimAll(tag: String) {
             val fNow = look()
-            val all = fNow.find("全部領取", "全部领取", yMin = 0.75f) ?: return
+            val all = fNow.find("全部領取", "全部领取", yMin = 0.66f) ?: return
             act.status("德雷克之路：$tag 全部領取")
             tap(all)
             waitFor(3_500, handle = false) { it.has("RANKUP") || rewardTitle(it) != null || it.find(*CONTINUE) != null }
@@ -1809,33 +1901,44 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
             delay(500)
         }
 
-        // 1. 切到「任務」分頁，依序領每日任務、週任務、成就
-        val taskTab = modal.exact("任務", "任务", yMin = 0.28f, yMax = 0.46f).firstOrNull()
+        // 1. 切到「任務」分頁（忽略紅點 N 標記），依序領每日任務、週任務、成就
+        val taskTab = modal.lines.firstOrNull { l ->
+            !l.isWord && l.box.exactCenterX() > modal.w * 0.45f &&
+                l.box.exactCenterY() in modal.h * 0.28f..modal.h * 0.46f &&
+                l.norm.length <= 5 && (l.norm.contains("任務") || l.norm.contains("任务"))
+        }
         if (taskTab != null) {
             tap(taskTab)
             val mTask = waitFor(5_000, handle = false) { it.has("每日任務", "每日任务", "週任務", "周任务") } ?: look()
-            if (!mTask.has("CLEARED") && mTask.has("領取獎勵", "领取奖励")) {
+            if (mTask.has("領取獎勵", "领取奖励")) {
                 claimAll("每日任務")
             }
             val cur1 = look()
-            cur1.find("週任務", "周任务", yMin = 0.38f, yMax = 0.52f)?.let { wk ->
+            cur1.find("週任務", "周任务", yMin = 0.36f, yMax = 0.54f)?.let { wk ->
                 tap(wk)
                 delay(600)
                 val fWk = look()
-                if (!fWk.has("CLEARED") && fWk.has("領取獎勵", "领取奖励")) claimAll("週任務")
+                if (fWk.has("領取獎勵", "领取奖励")) claimAll("週任務")
             }
             val cur2 = look()
-            cur2.exact("成就", yMin = 0.38f, yMax = 0.52f).firstOrNull()?.let { ach ->
+            cur2.lines.firstOrNull { l ->
+                !l.isWord && l.box.exactCenterY() in cur2.h * 0.36f..cur2.h * 0.54f &&
+                    l.norm.length <= 4 && l.norm.contains("成就")
+            }?.let { ach ->
                 tap(ach)
                 delay(600)
                 val fAch = look()
-                if (!fAch.has("CLEARED") && fAch.has("領取獎勵", "领取奖励")) claimAll("成就")
+                if (fAch.has("領取獎勵", "领取奖励")) claimAll("成就")
             }
         }
 
         // 2. 切回「獎勵」分頁按全部領取
         val cur3 = look()
-        val rewardTab = cur3.exact("獎勵", "奖励", yMin = 0.28f, yMax = 0.46f).firstOrNull()
+        val rewardTab = cur3.lines.firstOrNull { l ->
+            !l.isWord && l.box.exactCenterX() < cur3.w * 0.55f &&
+                l.box.exactCenterY() in cur3.h * 0.28f..cur3.h * 0.46f &&
+                l.norm.length <= 5 && (l.norm.contains("獎勵") || l.norm.contains("奖励"))
+        }
         if (rewardTab != null) {
             tap(rewardTab)
             delay(600)
@@ -1868,9 +1971,9 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
         val f = lobby()
         val campaign = f.find("作戰出擊", "作战出击", yMin = 0.65f, yMax = 0.88f)
             ?: return Result.Fail("找不到作戰出擊按鈕")
-        // 限時活動入口固定在「作戰出擊」正下方
-        val ex = campaign.box.exactCenterX() - f.w * 0.05f
-        val ey = (campaign.box.bottom + f.h * 0.058f).coerceAtMost(f.h * 0.89f)
+        // 限時活動入口固定在「作戰出擊」正下方（對準橫幅中央）
+        val ex = campaign.box.exactCenterX() - f.w * 0.06f
+        val ey = (campaign.box.bottom + f.h * 0.025f).coerceIn(f.h * 0.84f, f.h * 0.872f)
 
         val isEventMap = { fr: Frame ->
             fr.find("活動地圖", "活动地图", yMax = 0.08f) != null ||
@@ -2093,12 +2196,10 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
                             if (maxBtn != null) {
                                 act.status("限時活動：快速戰鬥按 MAX")
                                 tap(maxBtn)
+                                delay(400)
                             }
                             val d2 = look()
-                            val go = d2.lines.filter { l ->
-                                !l.isWord && l.box.exactCenterY() > d2.h * 0.55f &&
-                                    (l.norm.contains("進行戰") || l.norm.contains("进行战") || l.norm.endsWith("確認") || l.norm.endsWith("确认"))
-                            }.maxByOrNull { it.box.right } ?: rightOfCancel(d2)
+                            val go = batchConfirmButton(d2)
                             if (go != null) {
                                 act.status("限時活動：進行批量快速戰鬥")
                                 tap(go)
