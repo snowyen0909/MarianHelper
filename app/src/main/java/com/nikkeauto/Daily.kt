@@ -1991,7 +1991,7 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
         }
         val isEventPrep = { fr: Frame ->
             fr.lines.any { l ->
-                !l.isWord && l.box.exactCenterY() > fr.h * 0.78f &&
+                !l.isWord && l.box.exactCenterY() > fr.h * 0.72f &&
                     (l.norm.contains("進入戰") || l.norm.contains("进入战") || l.norm.contains("快速戰") || l.norm.contains("快速战"))
             }
         }
@@ -2014,22 +2014,34 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
             act.status("限時活動：打開簽到印章")
             tap(stamp)
             val att = waitFor(12_000, handle = false) { fr ->
-                !isEventMap(fr) && fr.has("全部領取", "全部领取", "已領取", "已领取", "活動期間", "活动期间")
+                !isEventMap(fr) && fr.has("全部領取", "全部领取", "領取全部", "领取全部", "已領取", "已领取", "活動期間", "活动期间")
             }
             if (att != null) {
-                val claim = att.find("全部領取", "全部领取", yMin = 0.7f)
+                delay(800)   // 等簽到畫面完全載入，避免還沒看到「全部領取」就關掉
+                val attNow = look()
+                val claim = attNow.find("全部領取", "全部领取", "領取全部", "领取全部", "全部領", "全部领", yMin = 0.45f)
+                    ?: att.find("全部領取", "全部领取", "領取全部", "领取全部", "全部領", "全部领", yMin = 0.45f)
                 if (claim != null) {
-                    act.status("限時活動：領取簽到印章")
+                    act.status("限時活動：點擊全部領取簽到印章")
                     tap(claim)
-                    didSomething = true
-                    waitFor(4_000, handle = false) { rewardTitle(it) != null || it.find(*CONTINUE) != null }
-                    waitFor(8_000) { rewardTitle(it) == null && it.find(*CONTINUE) == null }
+                    val rew = waitFor(4_500, handle = false) { rewardTitle(it) != null || it.find(*CONTINUE) != null }
+                    if (rew != null) {
+                        didSomething = true
+                        waitFor(8_000) { rewardTitle(it) == null && it.find(*CONTINUE) == null }
+                    }
+                    delay(500)
                 }
-                // 回到活動地圖
+                // 領取完成（或今天無可領）後才關閉簽到畫面回到活動地圖
                 repeat(3) {
                     val cur = look()
                     if (isEventMap(cur)) return@repeat
-                    cur.find("返回", yMin = 0.85f)?.let { tap(it) } ?: run { act.back(); delay(AFTER_TAP) }
+                    val closeX = findCloseX(cur, 0.7f, 0.05f, 1f, 0.35f)
+                    when {
+                        closeX != null -> tapAt(closeX.x, closeX.y)
+                        cur.find("返回", yMin = 0.85f) != null -> tap(cur.find("返回", yMin = 0.85f)!!)
+                        else -> { act.back(); delay(AFTER_TAP) }
+                    }
+                    delay(600)
                 }
                 waitFor(8_000, handle = false) { isEventMap(it) }
                 delay(800)
@@ -2086,133 +2098,171 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
                 !l.isWord && l.box.exactCenterY() in fr.h * 0.14f..fr.h * 0.85f && stageRe.containsMatchIn(l.norm)
             }.sortedBy { it.box.top }
 
-        fun hasTagNear(fr: Frame, st: TextLine, key: String): Boolean =
-            fr.lines.any { l ->
-                l.norm.contains(key) &&
-                    l.box.exactCenterY() in (st.box.top - 12f)..(st.box.bottom + fr.h * 0.068f)
+        // 用相鄰關卡的中線切出每一張關卡卡片的上下範圍，避免漏掉卡片上方或下方的 Complete / Repeat 標記
+        fun hasTagInRow(fr: Frame, stages: List<TextLine>, idx: Int, vararg keys: String): Boolean {
+            val st = stages[idx]
+            val prevMid = if (idx > 0) (stages[idx - 1].box.exactCenterY() + st.box.exactCenterY()) / 2f else st.box.top - fr.h * 0.05f
+            val nextMid = if (idx < stages.lastIndex) (st.box.exactCenterY() + stages[idx + 1].box.exactCenterY()) / 2f else st.box.bottom + fr.h * 0.068f
+            val yLo = maxOf(prevMid, st.box.top - fr.h * 0.055f)
+            val yHi = minOf(nextMid, st.box.bottom + fr.h * 0.068f)
+            return fr.lines.any { l ->
+                l.box.exactCenterY() in yLo..yHi && keys.any { l.norm.contains(it) }
             }
+        }
 
-        // 3a. 先檢查是否有還沒打過的新關卡（沒有 Complete 標記）
+        // 3a. 先檢查最下面已開放的關卡是否還沒通關（未通關才推新關；已全通關直接進入 3b 挑 Repeat 掃蕩）
         val stages1 = findStages(curList)
-        val freshStage = stages1.firstOrNull { !hasTagNear(curList, it, "COMPLETE") }
-        if (freshStage != null) {
+        val lastCleared1 = stages1.isNotEmpty() && hasTagInRow(curList, stages1, stages1.lastIndex, "COMPLET", "CLEARED")
+        val freshIdx = if (lastCleared1) null else stages1.indices.firstOrNull { !hasTagInRow(curList, stages1, it, "COMPLET", "CLEARED") }
+        if (freshIdx != null) {
+            val freshStage = stages1[freshIdx]
             act.status("限時活動：點新關卡 ${freshStage.text}")
             val prep = tapUntil(freshStage, tries = 2, waitMs = 6_000) { isEventPrep(it) }
             if (prep != null) {
-                delay(600)
+                delay(700)
                 val pf = look()
-                val quick = pf.lines.filter { l -> !l.isWord && l.box.exactCenterY() > pf.h * 0.78f && (l.norm.contains("快速戰") || l.norm.contains("快速战")) }.maxByOrNull { it.box.top }
-                val canQuick = quick?.let { quickEnabled(pf, it.box.exactCenterX(), it.box.exactCenterY()) }
-                // 沒打過的新關卡「快速戰鬥」是灰色的 → 點進入戰鬥一路往後推
-                if (canQuick != true) {
-                    val go = pf.lines.filter { l -> !l.isWord && l.box.exactCenterY() > pf.h * 0.8f && (l.norm.contains("進入戰") || l.norm.contains("进入战")) }.maxByOrNull { it.box.top }
-                    if (go != null) {
-                        act.status("限時活動：進入戰鬥推新關")
-                        tap(go)
-                        didSomething = true
-                        var leftStageList = false
-                        var stopPush = false
-                        val pushEnd = System.currentTimeMillis() + 16 * 60_000L
-                        while (System.currentTimeMillis() < pushEnd) {
-                            val fr = look()
-                            lastFrame = fr
-                            if (fr.has("FAILED", "重新挑戰", "重新挑战")) {
-                                act.status("限時活動：關卡打輸了，停止推關")
-                                fr.find("返回", yMin = 0.8f)?.let { tap(it) } ?: act.back()
-                                return Result.Fail("活動關卡挑戰失敗")
-                            }
-                            if (fr.has("是否跳過", "是否跳过")) {
-                                fr.find("確認", "确认")?.let { tap(it) } ?: tapAt(fr.w * 0.7f, fr.h * 0.6f, precise = false)
-                                continue
-                            }
-                            val skip = ScreenReader.findWord(fr.lines, "SKIP")
-                            if (skip != null && skip.box.centerY() < fr.h * 0.12f) {
-                                leftStageList = true
-                                act.status("限時活動：劇情 → 點 SKIP")
-                                tapAt(skip.box.exactCenterX() - skip.box.width() * 0.15f, skip.box.exactCenterY(), precise = false)
-                                continue
-                            }
-                            // 場地變化（FIELD CHANGED）→ 點右邊「下一關」
-                            if (fr.has("FIELDCHANGED", "前往野外") && fr.find("下一關", "下一关", yMin = 0.35f, yMax = 0.7f) != null) {
-                                leftStageList = true
-                                act.status("限時活動：場地變化 → 下一關")
-                                tap(fr.find("下一關", "下一关", yMin = 0.35f, yMax = 0.7f)!!)
-                                continue
-                            }
-                            // 結算畫面
-                            val nextStage = fr.find("下一關卡", "下一关卡", yMin = 0.78f)
-                            if (nextStage != null || fr.has("OPERATIONCOMPLETE") || fr.find(*CONTINUE) != null) {
-                                leftStageList = true
-                                val zeroTicket = fr.lines.any { l -> l.box.exactCenterY() > fr.h * 0.72f && l.norm.contains("0/5") }
-                                val nextCanClick = nextStage != null && !zeroTicket &&
-                                    quickEnabled(fr, nextStage.box.exactCenterX(), nextStage.box.exactCenterY()) != false
-                                if (nextCanClick && !stopPush) {
-                                    act.status("限時活動：結算 → 下一關卡")
-                                    delay(1500)
-                                    tap(nextStage!!)
-                                } else {
-                                    stopPush = true
-                                    act.status("限時活動：結算 → 返回關卡清單")
-                                    fr.find(*CONTINUE)?.let { tap(it) } ?: tapAt(fr.w * 0.5f, fr.h * 0.72f, precise = false)
-                                }
-                                continue
-                            }
-                            if (leftStageList && isStageList(fr)) {
-                                break
-                            }
-                            if (!isStageList(fr) && !isEventPrep(fr)) leftStageList = true
-                            delay(1200)
+                val go = pf.lines.filter { l -> !l.isWord && l.box.exactCenterY() > pf.h * 0.75f && (l.norm.contains("進入戰") || l.norm.contains("进入战")) }.maxByOrNull { it.box.top }
+                if (go != null) {
+                    act.status("限時活動：進入戰鬥推新關")
+                    tap(go)
+                    didSomething = true
+                    var leftStageList = false
+                    var stopPush = false
+                    val pushEnd = System.currentTimeMillis() + 16 * 60_000L
+                    while (System.currentTimeMillis() < pushEnd) {
+                        val fr = look()
+                        lastFrame = fr
+                        if (fr.has("FAILED", "重新挑戰", "重新挑战")) {
+                            act.status("限時活動：關卡打輸了，停止推關")
+                            fr.find("返回", yMin = 0.8f)?.let { tap(it) } ?: act.back()
+                            return Result.Fail("活動關卡挑戰失敗")
                         }
+                        if (fr.has("是否跳過", "是否跳过")) {
+                            fr.find("確認", "确认")?.let { tap(it) } ?: tapAt(fr.w * 0.7f, fr.h * 0.6f, precise = false)
+                            continue
+                        }
+                        val skip = ScreenReader.findWord(fr.lines, "SKIP")
+                        if (skip != null && skip.box.centerY() < fr.h * 0.12f) {
+                            leftStageList = true
+                            act.status("限時活動：劇情 → 點 SKIP")
+                            tapAt(skip.box.exactCenterX() - skip.box.width() * 0.15f, skip.box.exactCenterY(), precise = false)
+                            continue
+                        }
+                        // 場地變化（FIELD CHANGED）→ 點右邊「下一關」
+                        if (fr.has("FIELDCHANGED", "前往野外") && fr.find("下一關", "下一关", yMin = 0.35f, yMax = 0.7f) != null) {
+                            leftStageList = true
+                            act.status("限時活動：場地變化 → 下一關")
+                            tap(fr.find("下一關", "下一关", yMin = 0.35f, yMax = 0.7f)!!)
+                            continue
+                        }
+                        // 結算畫面
+                        val nextStage = fr.find("下一關卡", "下一关卡", yMin = 0.78f)
+                        if (nextStage != null || fr.has("OPERATIONCOMPLETE") || fr.find(*CONTINUE) != null) {
+                            leftStageList = true
+                            val zeroTicket = fr.lines.any { l -> l.box.exactCenterY() > fr.h * 0.72f && l.norm.contains("0/5") }
+                            val nextCanClick = nextStage != null && !zeroTicket &&
+                                quickEnabled(fr, nextStage.box.exactCenterX(), nextStage.box.exactCenterY()) != false
+                            if (nextCanClick && !stopPush) {
+                                act.status("限時活動：結算 → 下一關卡")
+                                delay(1500)
+                                tap(nextStage!!)
+                            } else {
+                                stopPush = true
+                                act.status("限時活動：結算 → 返回關卡清單")
+                                fr.find(*CONTINUE)?.let { tap(it) } ?: tapAt(fr.w * 0.5f, fr.h * 0.72f, precise = false)
+                            }
+                            continue
+                        }
+                        if (leftStageList && isStageList(fr)) {
+                            break
+                        }
+                        if (!isStageList(fr) && !isEventPrep(fr)) leftStageList = true
+                        delay(1200)
                     }
                 }
             }
         }
 
-        // 3b. 如果還在關卡清單且還有剩餘入場券（代表已開放關卡全打完、新關還沒開）→ 選最後一個 Repeat 關卡快速掃蕩 MAX
+        // 3b. 如果已開放關卡全部打完且還有剩餘入場券 → 挑最下面標有 Repeat 的關卡 → 快速戰鬥 → MAX → 進行戰鬥
         delay(800)
         curList = look()
+        if (!isStageList(curList) && isEventPrep(curList)) {
+            curList.find("返回", yMin = 0.85f)?.let { tap(it) } ?: run { act.back(); delay(AFTER_TAP) }
+            curList = waitFor(6_000, handle = false) { isStageList(it) } ?: look()
+        }
         if (isStageList(curList) && eventTickets(curList) != 0) {
             val stages2 = findStages(curList)
-            val allCleared = stages2.isNotEmpty() && stages2.all { hasTagNear(curList, it, "COMPLETE") }
-            val sweepTarget = stages2.lastOrNull { hasTagNear(curList, it, "REPEAT") && hasTagNear(curList, it, "COMPLETE") }
-                ?: stages2.lastOrNull { hasTagNear(curList, it, "COMPLETE") }
-            if (allCleared && sweepTarget != null) {
-                act.status("限時活動：已通關全滿 → 選 ${sweepTarget.text} 快速掃蕩")
-                val prep = tapUntil(sweepTarget, tries = 2, waitMs = 6_000) { isEventPrep(it) }
+            val allCleared = stages2.isNotEmpty() && hasTagInRow(curList, stages2, stages2.lastIndex, "COMPLET", "CLEARED")
+            val repeatStage = stages2.indices.lastOrNull { hasTagInRow(curList, stages2, it, "REPEA", "重複", "重复") }
+                ?.let { stages2[it] }
+                ?: curList.lines.filter { l ->
+                    l.box.exactCenterY() in curList.h * 0.14f..curList.h * 0.85f &&
+                        (l.norm.contains("REPEA") || l.norm.contains("重複") || l.norm.contains("重复"))
+                }.maxByOrNull { it.box.top }
+            if (allCleared && repeatStage != null) {
+                act.status("限時活動：已通關全滿 → 選 Repeat 關卡（${repeatStage.text}）")
+                val prep = tapUntil(repeatStage, tries = 2, waitMs = 6_000) { isEventPrep(it) }
                 if (prep != null) {
-                    delay(600)
+                    delay(700)
                     val pf = look()
-                    val quick = pf.lines.filter { l -> !l.isWord && l.box.exactCenterY() > pf.h * 0.78f && (l.norm.contains("快速戰") || l.norm.contains("快速战")) }.maxByOrNull { it.box.top }
-                    if (quick != null && quickEnabled(pf, quick.box.exactCenterX(), quick.box.exactCenterY()) != false) {
-                        tap(quick)
-                        val dlg = waitFor(6_000, handle = false) { fr ->
-                            fr.has("按照自訂", "按照自订", "剩餘次數", "剩余次数") ||
-                                fr.lines.any { l -> !l.isWord && l.norm.endsWith("取消") && l.box.exactCenterY() > fr.h * 0.5f }
+                    val quick = pf.lines.filter { l ->
+                        !l.isWord && l.box.exactCenterY() > pf.h * 0.72f &&
+                            (l.norm.contains("快速戰") || l.norm.contains("快速战"))
+                    }.maxByOrNull { it.box.top }
+                    if (quick != null) {
+                        val isBatchDlg = { fr: Frame ->
+                            !fr.has("REWARD", "TOTALREWARD") && (
+                                fr.has("按照自訂", "按照自订", "剩餘次數", "剩余次数", "進行戰鬥", "进行战斗") ||
+                                    fr.lines.any { l -> !l.isWord && l.norm.endsWith("取消") && l.box.exactCenterY() > fr.h * 0.45f }
+                            )
                         }
-                        if (dlg != null) {
-                            val maxBtn = dlg.lines.firstOrNull { l ->
-                                (l.norm == "MAX" || l.norm.endsWith("MAX")) && l.box.exactCenterY() in dlg.h * 0.52f..dlg.h * 0.78f
+                        val isSweepResult = { fr: Frame ->
+                            rewardTitle(fr) != null || fr.find(*CONTINUE) != null || fr.has("TOTALREWARD")
+                        }
+                        // 直接點擊快速戰鬥（不用按鈕顏色擋掉），最多試 2 次
+                        var dlg: Frame? = null
+                        repeat(2) {
+                            if (dlg != null) return@repeat
+                            act.status("限時活動：點擊快速戰鬥")
+                            tap(quick)
+                            dlg = waitFor(6_000, handle = false) { isBatchDlg(it) || isSweepResult(it) }
+                        }
+                        val d = dlg
+                        if (d != null && isBatchDlg(d)) {
+                            val maxBtn = d.lines.firstOrNull { l ->
+                                (l.norm == "MAX" || l.norm.endsWith("MAX")) && l.box.exactCenterY() in d.h * 0.48f..d.h * 0.78f
                             }
                             if (maxBtn != null) {
                                 act.status("限時活動：快速戰鬥按 MAX")
                                 tap(maxBtn)
-                                delay(400)
+                                delay(500)
                             }
                             val d2 = look()
                             val go = batchConfirmButton(d2)
                             if (go != null) {
-                                act.status("限時活動：進行批量快速戰鬥")
+                                act.status("限時活動：點進行戰鬥掃蕩")
                                 tap(go)
                                 didSomething = true
-                                waitFor(6_000, handle = false) { rewardTitle(it) != null || it.find(*CONTINUE) != null || it.has("TOTALREWARD") }
+                                waitFor(6_000, handle = false) { isSweepResult(it) }
                                 repeat(6) {
                                     val e = look()
-                                    if (isStageList(e) && rewardTitle(e) == null && e.find(*CONTINUE) == null) return@repeat
+                                    if (isStageList(e) && !isSweepResult(e)) return@repeat
                                     if (rewardTitle(e) != null) dismissReward(e)
                                     else {
                                         e.find(*CONTINUE)?.let { tap(it) } ?: tapAt(e.w * 0.5f, e.h * 0.85f, precise = false)
                                         delay(1200)
                                     }
+                                }
+                            }
+                        } else if (d != null && isSweepResult(d)) {
+                            didSomething = true
+                            repeat(6) {
+                                val e = look()
+                                if (isStageList(e) && !isSweepResult(e)) return@repeat
+                                if (rewardTitle(e) != null) dismissReward(e)
+                                else {
+                                    e.find(*CONTINUE)?.let { tap(it) } ?: tapAt(e.w * 0.5f, e.h * 0.85f, precise = false)
+                                    delay(1200)
                                 }
                             }
                         }
