@@ -11,6 +11,7 @@ Copyright (C) 2026 snowyen0909
 ## 參考的開源專案
 
 - 背景模式（實驗，`app/src/main/java/com/nikkeauto/bg/`）建立虛擬螢幕、以 shell 身分建立 Context、注入觸控的做法，改寫自 [三月七小助手 March7thAssistant](https://github.com/moesnow/March7thAssistant)（GPL-3.0）安卓版的 device-service；該專案又參考了 [scrcpy](https://github.com/Genymobile/scrcpy)（Apache-2.0）。
+- 背景執行時靜音遊戲（`bg/GameMute.kt`，以 PLAY_AUDIO 權限靜音並在結束後還原）的做法參考自同一專案的 GameAudio。
 - 背景模式使用 [Shizuku](https://github.com/RikkaApps/Shizuku-API)（Apache-2.0）的 API 取得權限。
 
 ## 不在 GPL-3.0 範圍內的內容

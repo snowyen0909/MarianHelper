@@ -207,6 +207,7 @@ class BgActions(
         if (id < 0) return "建立虛擬螢幕失敗：" + withContext(Dispatchers.IO) { s.lastError() }
         displayId = id
         log("虛擬螢幕 $id 建立完成（${BgTaskService.WIDTH}×${BgTaskService.HEIGHT}）")
+        withContext(Dispatchers.IO) { GameMute.begin(prefs, s, pkg) }?.let { log(it, true) }
         RunState.manualTap = { x, y -> io.launch { tap(x, y, precise = true) } }
         RunState.manualBack = { io.launch { back() } }
         // 有人在看預覽時，每秒抓一張小圖
@@ -230,11 +231,9 @@ class BgActions(
         RunState.preview.value = null
         val s = svc ?: return
         withContext(Dispatchers.IO) {
-            try {
-                if (closeGame && pkg != null) s.stopGame(pkg)
-                s.release()
-            } catch (_: Throwable) {
-            }
+            try { if (closeGame && pkg != null) s.stopGame(pkg) } catch (_: Throwable) {}
+            GameMute.end(prefs, s)?.let { log(it, true) }
+            try { s.release() } catch (_: Throwable) {}
         }
         reader.close()
         BgClient.disconnect()

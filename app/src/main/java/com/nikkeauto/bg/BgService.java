@@ -245,6 +245,28 @@ public class BgService extends IBgService.Stub {
     }
 
     /** 在服務行程（shell 身分）執行指令，最多等 15 秒。 */
+    private static boolean validPkg(String pkg) {
+        return pkg != null && pkg.matches("[A-Za-z0-9_.]+");
+    }
+
+    @Override
+    public String audioMode(String pkg) {
+        if (!validPkg(pkg)) return "error";
+        String out = sh("appops get " + pkg + " PLAY_AUDIO");
+        // 例：「PLAY_AUDIO: ignore; time=...」；沒設定過會是「No operations.」
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("PLAY_AUDIO:\\s*([a-z]+)").matcher(out);
+        if (m.find()) return m.group(1);
+        return out.contains("No operations") ? "default" : "error";
+    }
+
+    @Override
+    public String setAudioMode(String pkg, String mode) {
+        if (!validPkg(pkg)) return "error";
+        if (!"allow".equals(mode) && !"ignore".equals(mode) && !"default".equals(mode)) return "error";
+        sh("appops set " + pkg + " PLAY_AUDIO " + mode);
+        return audioMode(pkg);
+    }
+
     private static String sh(String cmd) {
         try {
             java.lang.Process p = new ProcessBuilder("sh", "-c", cmd).redirectErrorStream(true).start();

@@ -31,4 +31,10 @@ interface IBgService {
 
     /** 關閉遊戲（一鍵日常跑完時用）。 */
     void stopGame(String pkg) = 11;
+
+    /** 遊戲的 PLAY_AUDIO 權限狀態：allow / ignore / deny / default。 */
+    String audioMode(String pkg) = 12;
+
+    /** 設定遊戲的 PLAY_AUDIO（ignore = 靜音），回傳設定後的實際狀態。 */
+    String setAudioMode(String pkg, String mode) = 13;
 }

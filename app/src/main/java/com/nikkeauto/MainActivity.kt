@@ -119,6 +119,7 @@ private val Green = Color(0xFF1F7A4D)
 private fun MainScreen(prefs: Prefs, openA11y: () -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var logSettings by rememberSaveable { mutableStateOf(false) }
+    var permPage by rememberSaveable { mutableStateOf(false) }
     // 回到 App 時重新讀設定（權限、模式可能在別的畫面改過）
     var resumeTick by remember { mutableIntStateOf(0) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -141,7 +142,7 @@ private fun MainScreen(prefs: Prefs, openA11y: () -> Unit) {
                 ).forEach { (label, icon, i) ->
                     NavigationBarItem(
                         selected = tab == i,
-                        onClick = { tab = i; logSettings = false },
+                        onClick = { tab = i; logSettings = false; permPage = false },
                         icon = { Icon(icon, null) },
                         label = { Text(label) },
                     )
@@ -151,12 +152,16 @@ private fun MainScreen(prefs: Prefs, openA11y: () -> Unit) {
     ) { pad ->
         val page = Modifier.fillMaxSize().padding(pad)
         when (tab) {
-            0 -> HomeTab(prefs, resumeTick, page, openA11y) { tab = it }
+            // goTab(4) = 設定 → 權限管理
+            0 -> HomeTab(prefs, resumeTick, page, openA11y) { if (it == 4) { tab = 3; permPage = true } else tab = it }
             1 -> TasksTab(prefs, page)
             2 -> if (logSettings) LogSettings(prefs, page.padding(horizontal = 16.dp)) { logSettings = false }
                  else LogsTab(prefs, page) { logSettings = true }
-            else -> if (logSettings) LogSettings(prefs, page.padding(horizontal = 16.dp)) { logSettings = false }
-                    else SettingsTab(prefs, page, openA11y) { logSettings = true }
+            else -> when {
+                permPage -> PermissionsPage(prefs, page.padding(horizontal = 16.dp)) { permPage = false }
+                logSettings -> LogSettings(prefs, page.padding(horizontal = 16.dp)) { logSettings = false }
+                else -> SettingsTab(prefs, page, openA11y, openPerms = { permPage = true }) { logSettings = true }
+            }
         }
     }
 }
@@ -261,7 +266,7 @@ private fun HomeTab(prefs: Prefs, resumeTick: Int, modifier: Modifier, openA11y:
             when {
                 running -> BigButton("停止", Icons.Filled.Stop, dark = true) { TaskControl.stop(ctx) }
                 bgMode && shizuku != BgClient.Step.READY ->
-                    BigButton("完成背景模式設定", Icons.Filled.Shield) { ctx.startActivity(Intent(ctx, BgTestActivity::class.java)) }
+                    BigButton("完成背景模式設定", Icons.Filled.Shield) { goTab(4) }
                 !bgMode && !connected -> BigButton("開啟無障礙服務", Icons.Filled.Accessibility, onClick = openA11y)
                 else -> {
                     val doneToday = remember(resumeTick, p?.endedAt) { prefs.dailyDoneToday() }
@@ -309,7 +314,7 @@ private fun IdleView(
             if (ready) cs.tertiaryContainer else cs.errorContainer, if (ready) Green else cs.error,
             "執行方式", if (bgMode) "背景模式" else "無障礙模式",
             if (ready) "權限已就緒" else "需要設定", if (ready) Green else cs.error,
-        ) { goTab(3) }
+        ) { goTab(if (ready) 3 else 4) }
         Tile(
             Modifier.weight(1f), Icons.AutoMirrored.Filled.ListAlt, cs.primaryContainer, cs.primary,
             "目前任務", "一鍵日常",
@@ -793,7 +798,7 @@ private fun shareLogs(ctx: android.content.Context) {
 // ======================= 設定 =======================
 
 @Composable
-private fun SettingsTab(prefs: Prefs, modifier: Modifier, openA11y: () -> Unit, openLogSettings: () -> Unit) {
+private fun SettingsTab(prefs: Prefs, modifier: Modifier, openA11y: () -> Unit, openPerms: () -> Unit, openLogSettings: () -> Unit) {
     val running by AutoService.running.collectAsState()
     val connected by AutoService.connected.collectAsState()
     val cs = MaterialTheme.colorScheme
@@ -807,7 +812,7 @@ private fun SettingsTab(prefs: Prefs, modifier: Modifier, openA11y: () -> Unit, 
         modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        RunModeCard(prefs, running)
+        RunModeCard(prefs, running, openPerms)
 
         Panel {
             SectionTitle("自動化")

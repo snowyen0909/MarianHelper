@@ -34,6 +34,16 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(K_BG_MODE, false)
         set(v) = sp.edit().putBoolean(K_BG_MODE, v).apply()
 
+    /** 背景模式執行時把遊戲靜音（只靜音遊戲，跑完還原）。 */
+    var muteGame: Boolean
+        get() = sp.getBoolean("mute_game", true)
+        set(v) = sp.edit().putBoolean("mute_game", v).apply()
+
+    /** 靜音前的狀態「套件名|模式」；空字串 = 沒有待還原。程式中途被關掉時，下次靠它還原。 */
+    var muteRestore: String
+        get() = sp.getString("mute_restore", "") ?: ""
+        set(v) = sp.edit().putString("mute_restore", v).commit().let { }
+
     /** 跑圖時先踩附近還沒踩的機關。 */
     var stepPlates: Boolean
         get() = sp.getBoolean(K_STEP_PLATES, true)
