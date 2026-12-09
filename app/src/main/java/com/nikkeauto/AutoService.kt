@@ -225,6 +225,7 @@ class AutoService : AccessibilityService(), Actions, HudCallbacks {
         onStartRun()
         val bot = Bot(prefs, this)
         running.value = true
+        bondRunning.value = false
         hudExpanded = false   // 開始後收起面板，避免擋住遊戲畫面
         loop = scope.launch {
             log("開始推圖", important = true)
@@ -240,6 +241,112 @@ class AutoService : AccessibilityService(), Actions, HudCallbacks {
                     status("錯誤：${e.message}")
                 }
                 delay(600)
+            }
+        }
+    }
+
+    /** 獨立功能：妮姬花絮自動連跳（跳劇情 → 關 50 鑽獎勵 → 點「播放花絮」直到回到結識日誌）。 */
+    fun startBondStory() {
+        if (loop?.isActive == true) return
+        if (com.nikkeauto.bg.BgTaskService.running.value) { status("背景模式正在跑一鍵日常，請先停止它"); return }
+        onStartRun()
+        running.value = true
+        bondRunning.value = true
+        hudExpanded = false
+        loop = scope.launch {
+            log("開始妮姬花絮連跳", important = true)
+            status("花絮連跳：啟動中…")
+            var journalFrames = 0
+            try {
+                while (isActive) {
+                    try {
+                        val f = snapshot()
+                        if (f == null) { delay(700); continue }
+
+                        // 1. 「確定要繼續播放下一個花絮嗎？」→ 點右邊「播放花絮」
+                        val playNext = f.find("播放花絮", yMin = 0.4f, yMax = 0.78f)
+                        if (playNext != null) {
+                            journalFrames = 0
+                            status("花絮連跳 → 播放下一個花絮")
+                            tap(playNext.box.exactCenterX(), playNext.box.exactCenterY())
+                            humanDelay()
+                            delay(800)
+                            continue
+                        }
+                        if (f.has("繼續播放下一個花絮", "继续播放下一个花絮", "下一個花絮", "下一个花絮")) {
+                            journalFrames = 0
+                            val endBtn = f.exact("結束", "结束", yMin = 0.4f, yMax = 0.78f).firstOrNull()
+                            val tx = endBtn?.let { it.box.exactCenterX() + f.w * 0.42f } ?: (f.w * 0.72f)
+                            val ty = endBtn?.box?.exactCenterY() ?: (f.h * 0.56f)
+                            status("花絮連跳 → 播放下一個花絮")
+                            tap(tx, ty)
+                            humanDelay()
+                            delay(800)
+                            continue
+                        }
+
+                        // 2. 確認跳過視窗
+                        if (f.has("是否跳過", "是否跳过")) {
+                            journalFrames = 0
+                            val ok = f.find("確認", "确认")
+                            status("花絮連跳 → 確認跳過")
+                            if (ok != null) tap(ok.box.exactCenterX(), ok.box.exactCenterY())
+                            else tap(f.w * 0.7f, f.h * 0.6f)
+                            humanDelay()
+                            continue
+                        }
+
+                        // 3. 劇情右上 SKIP
+                        val skip = ScreenReader.findWord(f.lines, "SKIP")
+                        if (skip != null && skip.box.centerY() < f.h * 0.12f) {
+                            journalFrames = 0
+                            status("花絮連跳 → 點 SKIP")
+                            tap(skip.box.exactCenterX() - skip.box.width() * 0.15f, skip.box.exactCenterY())
+                            humanDelay()
+                            delay(500)
+                            continue
+                        }
+
+                        // 4. 50 鑽 REWARD 領獎畫面
+                        val isReward = f.find("點擊領取獎勵", "点击领取奖励", "點擊任意", "点击任意") != null ||
+                            f.lines.any { l ->
+                                if (l.isWord) return@any false
+                                val clean = l.norm.replace(Regex("[^A-Z0-9]"), "")
+                                (clean == "REWARD" || clean == "REWARO" || clean == "REWAR0" || (clean.length <= 10 && clean.contains("REWARD"))) &&
+                                    l.box.width() > l.box.height() * 1.5f && l.box.exactCenterY() in f.h * 0.15f..f.h * 0.7f
+                            } ||
+                            (Templates.find(f.bmp, "reward", 0.25f, 0.15f, 0.75f, 0.7f)?.score ?: 0f) >= 0.78f
+                        if (isReward) {
+                            journalFrames = 0
+                            status("花絮連跳 → 關閉 50 鑽獎勵")
+                            tap(f.w * 0.5f, f.h * 0.80f)
+                            humanDelay()
+                            delay(700)
+                            continue
+                        }
+
+                        // 5. 回到結識日誌且連續 4 次沒有新劇情／彈窗 → 全部看完自動停止
+                        if (f.has("結識日誌", "结识日志")) {
+                            journalFrames++
+                            if (journalFrames >= 4) {
+                                notify("花絮連跳完成", "這隻妮姬的花絮劇情已全部看完。")
+                                main.post { stopBot(); status("花絮連跳完成") }
+                                break
+                            }
+                            status("花絮連跳：確認是否還有下一話…")
+                        } else {
+                            journalFrames = 0
+                            status("花絮連跳：等待畫面…")
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        status("錯誤：${e.message}")
+                    }
+                    delay(650)
+                }
+            } finally {
+                bondRunning.value = false
             }
         }
     }
@@ -277,6 +384,7 @@ class AutoService : AccessibilityService(), Actions, HudCallbacks {
         setKeepScreenOn(false)
         loop?.cancel()
         loop = null
+        bondRunning.value = false
         // 背景一鍵日常不歸無障礙服務管，它還在跑就維持「執行中」
         if (com.nikkeauto.bg.BgTaskService.running.value) return
         running.value = false
@@ -511,6 +619,7 @@ class AutoService : AccessibilityService(), Actions, HudCallbacks {
         @Volatile var instance: AutoService? = null
         val connected = MutableStateFlow(false)
         val running = MutableStateFlow(false)
+        val bondRunning = MutableStateFlow(false)
         val lastStatus = MutableStateFlow("待命")
         /** App 首頁顯示的日誌。 */
         val logs = MutableStateFlow<List<LogEntry>>(emptyList())

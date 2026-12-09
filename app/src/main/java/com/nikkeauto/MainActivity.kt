@@ -544,13 +544,18 @@ private fun PreviewDialog(onClose: () -> Unit) {
 private fun PushRunningView() {
     val cs = MaterialTheme.colorScheme
     val status by AutoService.lastStatus.collectAsState()
+    val isBond by AutoService.bondRunning.collectAsState()
     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(heroColor())) {
         Avatar(110, Modifier.align(Alignment.TopEnd).offset(x = 14.dp, y = (-10).dp))
         Column(Modifier.padding(20.dp)) {
             StatusChip("執行中・無障礙模式", cs.primary)
-            Text("正在自動推圖", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
-            Text("遊戲開在前景。戰鬥失敗或離開遊戲時會自動停止。", fontSize = 13.sp, lineHeight = 20.sp,
-                color = cs.onSurfaceVariant, modifier = Modifier.widthIn(max = 230.dp))
+            Text(if (isBond) "正在自動連跳花絮" else "正在自動推圖", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
+            Text(
+                if (isBond) "自動跳劇情、領 50 鑽並連播下一話，全部看完自動停止。"
+                else "遊戲開在前景。戰鬥失敗或離開遊戲時會自動停止。",
+                fontSize = 13.sp, lineHeight = 20.sp,
+                color = cs.onSurfaceVariant, modifier = Modifier.widthIn(max = 230.dp),
+            )
         }
     }
     RecentActions(status)
@@ -678,6 +683,35 @@ private fun PushPanel(prefs: Prefs, connected: Boolean, running: Boolean, modifi
             ToggleRow(Icons.Filled.Flag, "只打主線目標", "關閉後沒有主線時也會打普通紅圈怪", prefs.onlyMain) { prefs.onlyMain = it }
             ToggleRow(Icons.Filled.TouchApp, "先踩機關", "有還沒踩的圓形機關就先走過去踩（發光的是踩過的）", prefs.stepPlates) { prefs.stepPlates = it }
             ToggleRow(Icons.Filled.SkipNext, "困難模式自動切章", "打完 Boss 自動進入下一章（關閉則打完就停止）", prefs.hardNextChapter) { prefs.hardNextChapter = it }
+        }
+        val bondRunning by AutoService.bondRunning.collectAsState()
+        Panel {
+            SectionTitle("獨立功能")
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconBubble(Icons.Filled.AutoStories, cs.primaryContainer, cs.primary, 36)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("妮姬花絮自動連跳", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text("開始播放花絮後啟動，自動點 SKIP、領 50 鑽並連播下一話，全部看完自動停止。",
+                            fontSize = 12.sp, lineHeight = 17.sp, color = cs.onSurfaceVariant)
+                    }
+                }
+                FilledTonalButton(
+                    onClick = {
+                        AutoService.instance?.let {
+                            if (bondRunning) it.stopBot() else { it.jumpToGame(); it.startBondStory() }
+                        }
+                    },
+                    enabled = connected && !BgTaskService.running.value && (!running || bondRunning),
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) {
+                    Icon(if (bondRunning) Icons.Filled.Stop else Icons.Filled.PlayArrow, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (bondRunning) "停止花絮連跳" else "開始花絮連跳")
+                }
+            }
         }
         Text(
             "在首頁按「開始推圖」會自動切到妮姬；也可以進入章節大地圖後點 HUD 圓鈕展開面板開始。戰鬥失敗時會自動停止並通知。",
