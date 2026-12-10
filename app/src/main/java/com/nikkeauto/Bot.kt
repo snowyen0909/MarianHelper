@@ -46,6 +46,8 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
     private var missionTries = 0
     /** 上一個動作是不是點任務箭頭。 */
     private var lastQuestTap = false
+    private var afterQuestTap = false
+    private var unknownAfterQuest = 0
     private var lastCounter: android.graphics.Rect? = null
     private var prevMapFrame: Bitmap? = null
 
@@ -91,6 +93,20 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
         val screen = ScreenReader.classify(lines, bmp.width, bmp.height)
         val questTapBefore = lastQuestTap
         lastQuestTap = false
+        // 點任務箭頭後一直停在認不得的畫面（例如任務帶到強化、招募介面）→ 停下來通知
+        if (questTapBefore) afterQuestTap = true
+        if (screen == ScreenType.UNKNOWN && afterQuestTap) {
+            unknownAfterQuest++
+            if (unknownAfterQuest >= 40) {
+                afterQuestTap = false
+                unknownAfterQuest = 0
+                act.stopWithAlert("任務帶到認不得的畫面，已停止", "點了任務欄的箭頭後，畫面停在助手認不得的地方（可能是強化、招募等介面）。請手動完成這個任務後再開始。")
+                return
+            }
+        } else if (screen != ScreenType.UNKNOWN) {
+            afterQuestTap = false
+            unknownAfterQuest = 0
+        }
         if (screen != ScreenType.MISSION) missionTries = 0
         if (screen == ScreenType.MAP || screen == ScreenType.OUTPOST || screen == ScreenType.ARK) {
             if (screen != lastScene) { sceneTries = 0; questTaps = 0 }
@@ -316,7 +332,9 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
 
                 // 任務要求前往其他場景（方舟、前哨基地）時，點任務欄的藍色箭頭
                 val quest = ScreenReader.questLine(lines, bmp.width, bmp.height)
-                if (quest != null && quest.norm.contains("前往") && questTaps < 3) {
+                // 本區主線打完（任務不是「通關【關卡】」）也一樣：點箭頭讓遊戲帶路（例如打完 Boss 換章）
+                val stageQuest = quest != null && (quest.norm.contains("通關") || quest.norm.contains("通关"))
+                if (quest != null && !stageQuest && questTaps < 3) {
                     if (tapQuestArrow(bmp, quest)) return
                 }
                 // 任務「通關【7-1】」但目前在 06 區 → 點箭頭前往下一區
