@@ -550,20 +550,24 @@ private fun PushRunningView() {
     val cs = MaterialTheme.colorScheme
     val status by AutoService.lastStatus.collectAsState()
     val isBond by AutoService.bondRunning.collectAsState()
+    val bg by BgTaskService.pushing.collectAsState()
     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(heroColor())) {
         Avatar(110, Modifier.align(Alignment.TopEnd).offset(x = 14.dp, y = (-10).dp))
         Column(Modifier.padding(20.dp)) {
-            StatusChip("執行中・無障礙模式", cs.primary)
+            StatusChip(if (bg) "執行中・背景模式" else "執行中・無障礙模式", cs.primary)
             Text(if (isBond) "正在自動連跳花絮" else "正在自動推圖", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
             Text(
-                if (isBond) "自動跳劇情、領 50 鑽並連播下一話，全部看完自動停止。"
-                else "遊戲開在前景。戰鬥失敗或離開遊戲時會自動停止。",
+                when {
+                    isBond -> "自動跳劇情、領 50 鑽並連播下一話，全部看完自動停止。"
+                    bg -> "遊戲在背景螢幕裡推圖，手機可以照常使用，請保持解鎖。停止後遊戲會回到手機螢幕。"
+                    else -> "遊戲開在前景。戰鬥失敗或離開遊戲時會自動停止。"
+                },
                 fontSize = 13.sp, lineHeight = 20.sp,
                 color = cs.onSurfaceVariant, modifier = Modifier.widthIn(max = 230.dp),
             )
         }
     }
-    RecentActions(status)
+    if (bg) GamePreviewCard(status) else RecentActions(status)
 }
 
 @Composable
@@ -648,6 +652,8 @@ private fun TasksTab(prefs: Prefs, modifier: Modifier) {
 @Composable
 private fun PushPanel(prefs: Prefs, connected: Boolean, running: Boolean, modifier: Modifier) {
     val cs = MaterialTheme.colorScheme
+    val ctx = LocalContext.current
+    val bgMode = remember { prefs.bgMode }
     var overlayOn by remember { mutableStateOf(prefs.showOverlay) }
     DisposableEffect(Unit) {
         val l = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> overlayOn = prefs.showOverlay }
@@ -655,11 +661,14 @@ private fun PushPanel(prefs: Prefs, connected: Boolean, running: Boolean, modifi
         onDispose { prefs.unlisten(l) }
     }
     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Tip("自動推圖只能用無障礙模式：遊戲開在前景，HUD 圓鈕可以隨時停止。")
+        Tip(
+            if (bgMode) "背景模式：會先把手機上開著的遊戲搬進背景螢幕接著推；搬不過去就重開遊戲，從大廳點作戰出擊。建議先在手機上進到要推的章節地圖再開始。橫屏的困難模式暫不支援背景。"
+            else "無障礙模式：遊戲開在前景，HUD 圓鈕可以隨時停止。",
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(
-                onClick = { AutoService.instance?.let { if (!running) it.jumpToGame(); it.toggle() } },
-                enabled = connected && !BgTaskService.running.value,
+                onClick = { if (running) TaskControl.stop(ctx) else TaskControl.startPush(ctx) },
+                enabled = running || bgMode || connected,
                 shape = RoundedCornerShape(28.dp),
                 colors = if (running) ButtonDefaults.buttonColors(containerColor = Color(0xFF2A2438), contentColor = Color.White)
                          else ButtonDefaults.buttonColors(),
@@ -678,7 +687,7 @@ private fun PushPanel(prefs: Prefs, connected: Boolean, running: Boolean, modifi
                 Text(if (overlayOn) "HUD 開" else "HUD 關")
             }
         }
-        if (!connected) Text("無障礙服務沒開，無法推圖。到「設定 → 無障礙權限」開啟。", fontSize = 12.sp, color = cs.error)
+        if (!connected && !bgMode) Text("無障礙服務沒開，無法推圖。到「設定 → 無障礙權限」開啟。", fontSize = 12.sp, color = cs.error)
         Panel {
             SectionTitle("推圖功能")
             ToggleRow(Icons.Filled.FastForward, "跳過劇情與結算", "自動點 SKIP、點擊任意處繼續", prefs.skipStory) { prefs.skipStory = it }

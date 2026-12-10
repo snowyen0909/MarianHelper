@@ -18,6 +18,9 @@ import com.nikkeauto.Actions
 import com.nikkeauto.AutoService
 import com.nikkeauto.DailyProgress
 import com.nikkeauto.DailyRunner
+import com.nikkeauto.Bot
+import com.nikkeauto.SceneModel
+import com.nikkeauto.Templates
 import com.nikkeauto.RunState
 import com.nikkeauto.DailyTask
 import com.nikkeauto.Frame
@@ -52,6 +55,10 @@ class BgTaskService : Service() {
         private const val NOTIF_ID = 31
         private const val ACTION_STOP = "com.nikkeauto.bg.STOP"
         private const val EXTRA_ONLY = "only"
+        private const val EXTRA_PUSH = "push"
+
+        /** 目前背景在跑的是自動推圖（不是一鍵日常）。 */
+        val pushing = MutableStateFlow(false)
 
         /** 背景一鍵日常是否正在執行（App 介面用）。 */
         val running = MutableStateFlow(false)
@@ -61,10 +68,11 @@ class BgTaskService : Service() {
         const val HEIGHT = 2400
         const val DPI = 440
 
-        fun start(ctx: Context, only: DailyTask? = null) {
+        fun start(ctx: Context, only: DailyTask? = null, push: Boolean = false) {
             if (running.value) return
             val i = Intent(ctx, BgTaskService::class.java)
             if (only != null) i.putExtra(EXTRA_ONLY, only.name)
+            if (push) i.putExtra(EXTRA_PUSH, true)
             ctx.startForegroundService(i)
         }
 
@@ -94,8 +102,12 @@ class BgTaskService : Service() {
         AutoService.running.value = true
         wake = (getSystemService(POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MarianHelper:bg").apply { acquire(60 * 60_000L) }
+        if (!Templates.has("plate_a")) Templates.load(assets)
+        SceneModel.init(assets)
         val only = intent?.getStringExtra(EXTRA_ONLY)?.let { name -> DailyTask.values().firstOrNull { it.name == name } }
-        job = scope.launch { runDaily(only) }
+        val push = intent?.getBooleanExtra(EXTRA_PUSH, false) == true
+        pushing.value = push
+        job = scope.launch { if (push) runPush() else runDaily(only) }
         return START_NOT_STICKY
     }
 
@@ -133,6 +145,73 @@ class BgTaskService : Service() {
             }
             AutoService.lastStatus.value = if (finished) "一鍵日常完成" else "已停止"
             running.value = false
+            AutoService.running.value = false
+            wake?.let { if (it.isHeld) it.release() }
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    /**
+     * 背景自動推圖：先試著把手機上開著的遊戲直接搬進背景螢幕（保留目前進度）；
+     * 搬不過去就重開遊戲、登入、從大廳點「作戰出擊」，再交給推圖流程。
+     */
+    private suspend fun runPush() {
+        val prefs = Prefs(this)
+        val act = BgActions(this, prefs, ::updateNotification)
+        var stopReason = "已停止"
+        try {
+            act.log("背景模式：開始自動推圖", true)
+            RunState.daily.value = null
+            val err = act.prepare()
+            if (err != null) {
+                act.notify("背景模式無法開始", err)
+                stopReason = err
+                return
+            }
+            if (act.attachGame()) {
+                act.log("已把遊戲搬進背景螢幕，接著目前的進度推圖", true)
+            } else {
+                act.log("遊戲沒有搬進背景螢幕 → 重新啟動遊戲並進入大廳", true)
+                if (!DailyRunner(prefs, act).enterLobby()) {
+                    act.notify("背景推圖無法開始", "進不了遊戲大廳")
+                    stopReason = "進不了遊戲大廳"
+                    return
+                }
+                val f = act.look()
+                val btn = f?.find("作戰出擊", "作战出击", yMin = 0.6f)
+                if (btn != null) {
+                    act.status("從大廳進入作戰出擊")
+                    act.tap(btn.box.exactCenterX(), btn.box.exactCenterY())
+                    delay(3000)
+                } else act.log("大廳找不到「作戰出擊」，直接開始推圖流程", true)
+            }
+            var stop = false
+            act.onStopRequest = { reason -> stop = true; stopReason = reason }
+            val bot = Bot(prefs, act)
+            while (!stop) {
+                try {
+                    val f = act.look()
+                    if (f == null) { delay(700); continue }
+                    bot.step(f.bmp, f.lines)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    act.status("錯誤：${e.message}")
+                }
+                delay(600)
+            }
+            act.log("背景推圖結束：$stopReason", true)
+        } catch (e: CancellationException) {
+            act.log("背景推圖已停止", true)
+        } finally {
+            withContext(kotlinx.coroutines.NonCancellable) {
+                // 推圖不關遊戲：釋放背景螢幕後遊戲回到手機螢幕
+                act.finish(closeGame = false)
+            }
+            AutoService.lastStatus.value = stopReason
+            running.value = false
+            pushing.value = false
             AutoService.running.value = false
             wake?.let { if (it.isHeld) it.release() }
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -308,8 +387,32 @@ class BgActions(
         log(text)
     }
 
+    /** 推圖流程要求停止時呼叫（背景推圖用）。 */
+    var onStopRequest: ((String) -> Unit)? = null
+
     override fun stopWithAlert(title: String, body: String) {
         notify(title, body)
+        log("$title：$body", true)
+        onStopRequest?.invoke(title)
+    }
+
+    override fun logImportant(text: String) = log(text, true)
+
+    /**
+     * 不關遊戲，直接叫它開到背景螢幕上。成功（背景螢幕讀得到遊戲文字）回傳 true；
+     * 之後的 launchGame 也不會再關遊戲。
+     */
+    suspend fun attachGame(): Boolean {
+        val s = svc ?: return false
+        val p = pkg ?: return false
+        log("把開著的遊戲搬進背景螢幕…")
+        try { withContext(Dispatchers.IO) { s.startGame(p, displayId, false) } } catch (_: Throwable) { return false }
+        for (i in 0 until 8) {
+            delay(1000)
+            val f = look() ?: continue
+            if (f.lines.size >= 3) { gameStarted = true; return true }
+        }
+        return false
     }
 
     /** 在虛擬螢幕上開遊戲。第一次先把手機上開著的妮姬關掉，才能開到虛擬螢幕上。 */

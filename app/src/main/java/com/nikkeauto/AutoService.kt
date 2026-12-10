@@ -473,6 +473,8 @@ class AutoService : AccessibilityService(), Actions, HudCallbacks {
         if (!prefs.logBrief) log(text)
     }
 
+    override fun logImportant(text: String) = log(text, true)
+
     /** 寫一行日誌（相同內容連續出現只記一次）。 */
     fun log(text: String, important: Boolean = false) {
         if (prefs.logBrief && !important) return

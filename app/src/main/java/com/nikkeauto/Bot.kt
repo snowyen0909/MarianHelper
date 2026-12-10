@@ -14,6 +14,8 @@ interface Actions {
     suspend fun back()
     suspend fun humanDelay()
     fun status(text: String)
+    /** 寫一行重要日誌（不改狀態列）。 */
+    fun logImportant(text: String) { status(text) }
     fun stopWithAlert(title: String, body: String)
 
     // ---- 一鍵日常用 ----
@@ -767,17 +769,32 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
     /** AI 在這張地圖畫面上認到的東西，已排除 UI、小地圖、HUD。 */
     private fun aiDets(bmp: Bitmap, topCut: Float, exclude: List<android.graphics.RectF>): List<SceneModel.Det> {
         if (!prefs.aiVision) return emptyList()
+        if (!aiAnnounced) {
+            aiAnnounced = true
+            act.logImportant(
+                if (SceneModel.available()) "AI 辨識：模型已載入，開始使用"
+                else "AI 辨識：模型載入失敗（${SceneModel.lastError}），改用原本的辨識",
+            )
+        }
         val h = bmp.height
         val res = SceneModel.detect(bmp).filter { d ->
             d.cy > topCut && d.cy < h * 0.89f &&
                 exclude.none { it.contains(d.cx, d.cy) } && Vision.hudRect?.contains(d.cx, d.cy) != true
         }
         val n = res.groupingBy { it.label }.eachCount()
-        aiSummary = "AI ${SceneModel.lastMs}ms：機關${n[PLATE_OFF] ?: 0}、光幕${(n[CURTAIN] ?: 0) + (n[PILLAR] ?: 0)}、怪${n[RING] ?: 0}"
+        val counts = "機關${n[PLATE_OFF] ?: 0}（已踩${n["scene_ground_mechanism_on"] ?: 0}）、光幕${(n[CURTAIN] ?: 0) + (n[PILLAR] ?: 0)}、怪${n[RING] ?: 0}"
+        aiSummary = "AI ${SceneModel.lastMs}ms：$counts"
+        // 看到的東西有變才記一行，方便確認 AI 有在工作
+        if (counts != aiLastCounts) {
+            aiLastCounts = counts
+            act.logImportant("AI 看到：$counts（${SceneModel.lastMs}ms）")
+        }
         return res
     }
 
     private var aiSummary = ""
+    private var aiAnnounced = false
+    private var aiLastCounts = ""
 
     private fun aiPlate(bmp: Bitmap, topCut: Float, exclude: List<android.graphics.RectF>): Vision.Pt? =
         nearestPlate(aiDets(bmp, topCut, exclude), Vision.player(bmp.width, bmp.height))

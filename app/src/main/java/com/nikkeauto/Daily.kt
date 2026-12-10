@@ -478,6 +478,9 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
         return false
     }
 
+    /** 背景推圖用：開遊戲、登入、回到大廳。 */
+    suspend fun enterLobby(): Boolean = toLobby(300_000, launch = true)
+
     private suspend fun toLobby(timeoutMs: Long, launch: Boolean = false): Boolean {
         if (launch && !login(timeoutMs)) return false
         val end = System.currentTimeMillis() + timeoutMs

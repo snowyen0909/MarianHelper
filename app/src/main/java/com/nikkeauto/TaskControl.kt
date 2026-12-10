@@ -5,7 +5,7 @@ import com.nikkeauto.bg.BgTaskService
 
 /**
  * 一鍵日常從這裡開始：依設定選無障礙模式（遊戲在前景）或背景模式（虛擬螢幕）。
- * 自動推圖目前只有無障礙模式。
+ * 自動推圖也可以用背景模式（橫屏困難模式除外）。
  */
 object TaskControl {
     fun bgMode(ctx: Context) = Prefs(ctx).bgMode
@@ -22,6 +22,18 @@ object TaskControl {
         } else {
             val s = AutoService.instance ?: return
             if (only == null) s.startDaily() else { s.jumpToGame(); s.runDaily(only) }
+        }
+    }
+
+    /** 自動推圖：背景模式開到虛擬螢幕，無障礙模式切到遊戲開始。 */
+    fun startPush(ctx: Context) {
+        if (AutoService.running.value || BgTaskService.running.value) return
+        if (bgMode(ctx)) {
+            RunState.daily.value = null
+            BgTaskService.start(ctx, push = true)
+        } else {
+            val s = AutoService.instance ?: return
+            s.jumpToGame(); s.startBot()
         }
     }
 

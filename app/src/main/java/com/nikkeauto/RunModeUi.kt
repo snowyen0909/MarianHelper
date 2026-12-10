@@ -69,7 +69,7 @@ fun RunModeCard(prefs: Prefs, running: Boolean, openPerms: () -> Unit) {
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.outline)
             }
             if (bg) Text(
-                "執行中請保持螢幕亮著、不要鎖定。自動推圖目前只能用無障礙模式。",
+                "執行中請保持螢幕亮著、不要鎖定。自動推圖也能用背景模式（橫屏困難模式除外）。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )

@@ -41,6 +41,9 @@ object SceneModel {
     private var labels: List<String> = emptyList()
     private var thresholds: Map<String, Float> = emptyMap()
     private var failed = false
+    /** 載入失敗的原因。 */
+    @Volatile var lastError = ""
+        private set
     private var input: FloatBuffer? = null
     private val canvasBmp by lazy { Bitmap.createBitmap(IW, IH, Bitmap.Config.ARGB_8888) }
     private val pixels by lazy { IntArray(IW * IH) }
@@ -75,6 +78,7 @@ object SceneModel {
             true
         } catch (t: Throwable) {
             failed = true
+            lastError = t.toString().take(120)
             false
         }
     }
