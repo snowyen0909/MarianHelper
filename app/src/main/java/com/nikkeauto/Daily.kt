@@ -944,35 +944,87 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
             return true
         }
 
-        // 點「距離商品更新還剩」右邊的圓形刷新按鈕，確認消耗為 0（免費）才按確認
+        // 點「距離商品更新還剩」深色長條最右邊的圓形刷新鈕，確認消耗為 0（免費）才按確認
         suspend fun tryFreeRefresh(): Boolean {
             val cur = look()
-            val timer = cur.find("距離商品更新", "距离商品更新", "商品更新", yMin = 0.22f, yMax = 0.45f)
+            val timer = cur.find("距離商品更新", "距离商品更新", "商品更新", yMin = 0.22f, yMax = 0.48f)
             val head = cur.find("普通商店")
-            val (rx, ry) = when {
-                timer != null -> {
-                    val rightEdge = cur.lines.filter { l ->
-                        !l.isWord && kotlin.math.abs(l.box.exactCenterY() - timer.box.exactCenterY()) < cur.h * 0.025f &&
-                            l.box.exactCenterX() < cur.w * 0.72f
-                    }.maxOfOrNull { it.box.right } ?: timer.box.right
-                    rightEdge + cur.w * 0.042f to timer.box.exactCenterY()
+            val ty = (timer?.box?.exactCenterY() ?: head?.let { it.box.bottom + cur.h * 0.048f } ?: return false).toInt()
+
+            // 直接掃描深色時間條右端邊界：圓形刷新圖示固定在深色條最右側裡面一點，不受 FREE 橘標或字長影響
+            fun findPillRight(f: Frame, xStart: Int, yCenter: Int): Int? {
+                val xMax = (f.w * 0.78f).toInt().coerceAtMost(f.bmp.width - 1)
+                var lastDark = -1
+                var whiteRun = 0
+                for (x in xStart.coerceAtLeast(0) until xMax) {
+                    var dark = 0; var white = 0
+                    for (dy in -2..2) {
+                        val yy = (yCenter + dy).coerceIn(0, f.bmp.height - 1)
+                        val c = f.bmp.getPixel(x, yy)
+                        val v = maxOf((c shr 16) and 0xff, (c shr 8) and 0xff, c and 0xff)
+                        if (v < 115) dark++ else if (v > 205) white++
+                    }
+                    if (dark >= 2) {
+                        lastDark = x; whiteRun = 0
+                    } else if (lastDark >= 0 && white >= 4) {
+                        if (++whiteRun >= 8) break
+                    }
                 }
-                head != null -> head.box.left + cur.w * 0.44f to head.box.bottom + cur.h * 0.048f
-                else -> return false
+                return lastDark.takeIf { it > xStart + (f.w * 0.10f).toInt() }
             }
+
+            val freeBadge = cur.lines.firstOrNull { l ->
+                l.norm.contains("FREE") &&
+                    l.box.exactCenterY() in (ty - cur.h * 0.045f)..(ty + cur.h * 0.02f) &&
+                    l.box.exactCenterX() in cur.w * 0.42f..cur.w * 0.80f
+            }
+            val pillRight = findPillRight(cur, timer?.box?.left ?: (cur.w * 0.18f).toInt(), ty)
+            val rx: Float = when {
+                pillRight != null -> pillRight - cur.w * 0.024f
+                freeBadge != null -> freeBadge.box.left + cur.w * 0.01f
+                timer != null -> {
+                    val textRight = cur.lines.filter { l ->
+                        !l.isWord && !l.norm.contains("FREE") &&
+                            kotlin.math.abs(l.box.exactCenterY() - timer.box.exactCenterY()) < cur.h * 0.02f &&
+                            l.box.exactCenterX() < cur.w * 0.65f
+                    }.maxOfOrNull { it.box.right } ?: timer.box.right
+                    (textRight + cur.w * 0.022f).coerceAtMost(cur.w * 0.60f)
+                }
+                else -> (head!!.box.left + cur.w * 0.41f)
+            }
+            val ry = ty.toFloat()
+
+            // 檢查刷新鈕右上角是否有橘色 FREE 標籤（文字或橘色像素）
+            val orangePixels = run {
+                var cnt = 0
+                val x0 = (rx - cur.w * 0.02f).toInt().coerceAtLeast(0)
+                val x1 = (rx + cur.w * 0.09f).toInt().coerceAtMost(cur.bmp.width - 1)
+                val y0 = (ry - cur.h * 0.032f).toInt().coerceAtLeast(0)
+                val y1 = ry.toInt().coerceAtMost(cur.bmp.height - 1)
+                for (yy in y0..y1 step 2) for (xx in x0..x1 step 2) {
+                    val c = cur.bmp.getPixel(xx, yy)
+                    val r = (c shr 16) and 0xff; val g = (c shr 8) and 0xff; val b = c and 0xff
+                    if (r > 200 && g in 70..160 && b < 90) cnt++
+                }
+                cnt
+            }
+            val hasFreeBadge = freeBadge != null || orangePixels >= 15
+
             val isRefreshDlg = { fr: Frame ->
-                fr.has("是否更新商品", "重置購買次數", "重置购买次数")
+                fr.has("是否更新商品", "重置購買次數", "重置购买次数") ||
+                    (fr.has("消耗資金", "消耗资金") && fr.has("更新", "刷新"))
             }
             act.status("普通商店：檢查免費刷新")
             var dlg: Frame? = null
-            repeat(2) {
-                if (dlg != null) return@repeat
-                tapAt(rx, ry, precise = true)
+            val tapXs = listOf(rx, rx - cur.w * 0.025f)
+            for (tx in tapXs) {
+                if (dlg != null) break
+                tapAt(tx, ry, precise = true)
                 dlg = waitFor(5_000, handle = false) { isRefreshDlg(it) }
             }
             val d = dlg ?: return false
             val cost = d.find("消耗資金", "消耗资金", "消耗")
-            // 免費刷新必須真的讀到數字 0 且沒有其他非 0 數字（避免誤花 100 珠寶）
+            // 只要看到任何非 0 數字（如 100 珠寶）一律拒絕；有明確讀到 0，或有 FREE 橘標且無非 0 數字才認定免費
             val isFreeRefresh = cost != null && run {
                 val row = d.lines.filter { l ->
                     !l.norm.contains("持有") &&
@@ -983,7 +1035,8 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
                 val nums = row.flatMap { l ->
                     Regex("""\d+""").findAll(l.norm.replace("消耗資金", "").replace("消耗资金", "")).map { it.value }.toList()
                 }
-                nums.isNotEmpty() && nums.all { it.toIntOrNull() == 0 }
+                val hasNonZero = nums.any { (it.toIntOrNull() ?: 0) > 0 }
+                !hasNonZero && (nums.isNotEmpty() || hasFreeBadge)
             }
             if (!isFreeRefresh) {
                 act.status("普通商店：免費刷新已用過，取消")
@@ -1830,33 +1883,54 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
         var cur = lobby()
         val findEntry = { fr: Frame ->
             fr.lines.firstOrNull { l ->
-                !l.isWord && l.box.exactCenterX() < fr.w * 0.34f &&
+                l.box.exactCenterY() in fr.h * 0.08f..fr.h * 0.88f &&
                     (l.norm.contains("VILLAIN") || l.norm.contains("ROADTO") || l.norm.contains("德雷克"))
+            }
+        }
+        val findMore = { fr: Frame ->
+            fr.lines.firstOrNull { l ->
+                l.box.exactCenterX() < fr.w * 0.32f &&
+                    l.box.exactCenterY() in fr.h * 0.15f..fr.h * 0.78f &&
+                    (l.norm.contains("查看更多") || l.norm.contains("查看更") || l.norm.contains("看更多"))
             }
         }
         val isExpanded = { fr: Frame ->
             fr.lines.any { l ->
-                !l.isWord && l.box.exactCenterX() < fr.w * 0.34f &&
+                l.box.exactCenterY() in fr.h * 0.08f..fr.h * 0.85f &&
                     (l.norm.contains("MENU") || l.norm.contains("故事時間線") || l.norm.contains("故事时间线") ||
                         l.norm.contains("意外篇") || l.norm.contains("DAYBYDAY") || l.norm.contains("ALICE") || l.norm.contains("DIARY"))
             }
         }
         var entry = findEntry(cur)
-        if (entry == null && !isExpanded(cur)) {
-            val more = cur.lines.firstOrNull { l ->
-                !l.isWord && l.box.exactCenterX() < cur.w * 0.30f &&
-                    l.box.exactCenterY() in cur.h * 0.18f..cur.h * 0.78f &&
-                    l.norm.contains("查看更多")
-            }
+        if (entry == null) {
+            // 只要畫面上看得到「查看更多」，一律先點開（不被其他左側字樣擋掉）
+            val more = findMore(cur)
             if (more != null) {
                 act.status("德雷克之路：點開查看更多")
-                // 點圖示偏上方避免點偏，等左側活動欄展開
-                cur = tapUntil(more.box.exactCenterX(), more.box.exactCenterY() - cur.w * 0.03f, tries = 3, waitMs = 6_000) {
-                    findEntry(it) != null || isExpanded(it)
+                // 點擊「查看更多」文字正上方的資料夾圖示，等查看更多展開（消失或出現清單項目）
+                cur = tapUntil(more.box.exactCenterX(), more.box.exactCenterY() - cur.w * 0.042f, tries = 3, waitMs = 6_000) {
+                    findEntry(it) != null || findMore(it) == null || isExpanded(it)
                 } ?: look()
-                delay(600)
+                delay(700)
                 cur = look()
                 entry = findEntry(cur)
+            } else if (!isExpanded(cur)) {
+                // 備援：虛擬螢幕小字沒讀到「查看更多」時，從左側最下方圖示（時裝抽取／COOP 等）正下方點開
+                val exclude = listOf("付費商店", "付费商店", "商店", "前哨基地", "妮姬", "部隊", "部队", "大廳", "大厅")
+                val lowestLeft = cur.lines.filter { l ->
+                    !l.isWord && l.box.exactCenterX() < cur.w * 0.24f &&
+                        l.box.exactCenterY() in cur.h * 0.14f..cur.h * 0.55f &&
+                        exclude.none { l.norm.contains(it) }
+                }.maxByOrNull { it.box.bottom }
+                if (lowestLeft != null) {
+                    act.status("德雷克之路：嘗試點開左側查看更多")
+                    cur = tapUntil(cur.w * 0.072f, lowestLeft.box.bottom + cur.w * 0.072f, tries = 2, waitMs = 5_000) {
+                        findEntry(it) != null || isExpanded(it)
+                    } ?: look()
+                    delay(700)
+                    cur = look()
+                    entry = findEntry(cur)
+                }
             }
         }
         if (entry == null) {
@@ -1877,15 +1951,15 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
             act.status("德雷克之路：開啟活動視窗")
             modal = tapUntil(entry, tries = 3, waitMs = 10_000) { isRtv(it) }
         } else {
-            // 備援：英文小字讀不到時，常排在 ALICE DIARY 正下方
+            // 備援：英文小字讀不到時，常排在 ALICE DIARY 正下方（或九宮格下一列左側）
             val alice = cur.lines.firstOrNull { l ->
-                !l.isWord && l.box.exactCenterX() < cur.w * 0.32f &&
-                    l.box.exactCenterY() < cur.h * 0.76f &&
+                l.box.exactCenterY() in cur.h * 0.12f..cur.h * 0.78f &&
                     (l.norm.contains("ALICE") || l.norm.contains("DIARY"))
             }
             if (alice != null) {
                 act.status("德雷克之路：從 ALICE 下方嘗試開啟")
-                modal = tapUntil(alice.box.exactCenterX(), alice.box.bottom + cur.w * 0.11f, tries = 2, waitMs = 6_000) { isRtv(it) }
+                val tx = if (alice.box.exactCenterX() < cur.w * 0.34f) alice.box.exactCenterX() else cur.w * 0.22f
+                modal = tapUntil(tx, alice.box.bottom + cur.w * 0.11f, tries = 2, waitMs = 6_000) { isRtv(it) }
             }
         }
         if (modal == null) return Result.Skip("找不到 ROAD TO VILLAIN（可能已全部完成）")
@@ -1955,9 +2029,9 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
     // =============== 限時活動（簽到印章＋推新關／快速掃蕩） ===============
 
     private fun eventTickets(f: Frame): Int? =
-        f.lines.filter { it.box.exactCenterY() < f.h * 0.12f && it.box.exactCenterX() > f.w * 0.35f }
+        f.lines.filter { it.box.exactCenterY() < f.h * 0.28f && it.box.exactCenterX() > f.w * 0.30f }
             .firstNotNullOfOrNull { Regex("""(\d)/5""").find(it.norm)?.groupValues?.get(1)?.toIntOrNull() }
-            ?: f.lines.filter { it.box.exactCenterY() < f.h * 0.12f && it.box.exactCenterX() in f.w * 0.4f..f.w * 0.85f }
+            ?: f.lines.filter { it.box.exactCenterY() < f.h * 0.28f && it.box.exactCenterX() in f.w * 0.35f..f.w * 0.85f }
                 .firstNotNullOfOrNull { Regex("""(\d)/\d+""").find(it.norm)?.groupValues?.get(1)?.toIntOrNull() }
 
     /**
@@ -1984,10 +2058,16 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
                 fr.has("紀錄保管所", "纪录保管所", "加成獎勵妮姬", "加成奖励妮姬") ||
                 fr.find("劇情活動", "剧情活动", yMax = 0.08f) != null
         }
-        val stageRe = Regex("""EVENT\s*\d+-\d+""")
+        val stageFullRe = Regex("""(?:EVENT|STAGE|STORY)\s*\d{1,2}-\d{1,2}|\d{1,2}-\d{1,2}\s*(?:EVENT|STAGE|STORY)""")
+        val stageNumRe = Regex("""^\d{1,2}-\d{1,2}$""")
         val isStageList = { fr: Frame ->
-            fr.has("STAGELIST", "活動關卡", "活动关卡") ||
-                fr.lines.any { l -> !l.isWord && l.box.exactCenterY() in fr.h * 0.14f..fr.h * 0.85f && stageRe.containsMatchIn(l.norm) }
+            fr.has("STAGELIST", "活動關卡", "活动关卡", "ACCESSDENIED") ||
+                fr.lines.any { l ->
+                    !l.isWord && l.box.exactCenterY() in fr.h * 0.14f..fr.h * 0.85f &&
+                        !l.norm.contains("/") &&
+                        (stageFullRe.containsMatchIn(l.norm) ||
+                            (l.box.exactCenterX() in fr.w * 0.18f..fr.w * 0.82f && stageNumRe.matches(l.norm)))
+                }
         }
         val isEventPrep = { fr: Frame ->
             fr.lines.any { l ->
@@ -2093,18 +2173,29 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
             return if (didSomething) Result.Done else Result.Skip("今天活動次數已用完")
         }
 
-        fun findStages(fr: Frame): List<TextLine> =
-            fr.lines.filter { l ->
-                !l.isWord && l.box.exactCenterY() in fr.h * 0.14f..fr.h * 0.85f && stageRe.containsMatchIn(l.norm)
+        fun findStages(fr: Frame): List<TextLine> {
+            val byNum = fr.lines.filter { l ->
+                !l.isWord && l.box.exactCenterY() in fr.h * 0.14f..fr.h * 0.85f &&
+                    !l.norm.contains("/") &&
+                    (stageFullRe.containsMatchIn(l.norm) ||
+                        (l.box.exactCenterX() in fr.w * 0.18f..fr.w * 0.82f && stageNumRe.matches(l.norm)))
             }.sortedBy { it.box.top }
+            if (byNum.isNotEmpty()) return byNum
+            // 備援：兩行式主題活動（「1-1」在上方、「EVENT」在下方）若數字被雪地背景吃掉，改用畫面中央的 EVENT 橫幅
+            return fr.lines.filter { l ->
+                !l.isWord && l.box.exactCenterY() in fr.h * 0.18f..fr.h * 0.84f &&
+                    l.box.exactCenterX() in fr.w * 0.25f..fr.w * 0.75f &&
+                    l.norm == "EVENT"
+            }.sortedBy { it.box.top }
+        }
 
         // 用相鄰關卡的中線切出每一張關卡卡片的上下範圍，避免漏掉卡片上方或下方的 Complete / Repeat 標記
         fun hasTagInRow(fr: Frame, stages: List<TextLine>, idx: Int, vararg keys: String): Boolean {
             val st = stages[idx]
-            val prevMid = if (idx > 0) (stages[idx - 1].box.exactCenterY() + st.box.exactCenterY()) / 2f else st.box.top - fr.h * 0.05f
-            val nextMid = if (idx < stages.lastIndex) (st.box.exactCenterY() + stages[idx + 1].box.exactCenterY()) / 2f else st.box.bottom + fr.h * 0.068f
+            val prevMid = if (idx > 0) (stages[idx - 1].box.exactCenterY() + st.box.exactCenterY()) / 2f else st.box.top - fr.h * 0.055f
+            val nextMid = if (idx < stages.lastIndex) (st.box.exactCenterY() + stages[idx + 1].box.exactCenterY()) / 2f else st.box.bottom + fr.h * 0.085f
             val yLo = maxOf(prevMid, st.box.top - fr.h * 0.055f)
-            val yHi = minOf(nextMid, st.box.bottom + fr.h * 0.068f)
+            val yHi = minOf(nextMid, st.box.bottom + fr.h * 0.085f)
             return fr.lines.any { l ->
                 l.box.exactCenterY() in yLo..yHi && keys.any { l.norm.contains(it) }
             }
