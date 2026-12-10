@@ -153,8 +153,7 @@ class BgTaskService : Service() {
     }
 
     /**
-     * 背景自動推圖：先試著把手機上開著的遊戲直接搬進背景螢幕（保留目前進度）；
-     * 搬不過去就重開遊戲、登入、從大廳點「作戰出擊」，再交給推圖流程。
+     * 背景自動推圖：和一鍵日常一樣開遊戲、登入、回大廳，點「作戰出擊」進地圖，再交給推圖流程。
      */
     private suspend fun runPush() {
         val prefs = Prefs(this)
@@ -169,22 +168,20 @@ class BgTaskService : Service() {
                 stopReason = err
                 return
             }
-            if (act.attachGame()) {
-                act.log("已把遊戲搬進背景螢幕，接著目前的進度推圖", true)
-            } else {
-                act.log("遊戲沒有搬進背景螢幕 → 重新啟動遊戲並進入大廳", true)
-                if (!DailyRunner(prefs, act).enterLobby()) {
-                    act.notify("背景推圖無法開始", "進不了遊戲大廳")
-                    stopReason = "進不了遊戲大廳"
-                    return
-                }
-                val f = act.look()
-                val btn = f?.find("作戰出擊", "作战出击", yMin = 0.6f)
-                if (btn != null) {
-                    act.status("從大廳進入作戰出擊")
-                    act.tap(btn.box.exactCenterX(), btn.box.exactCenterY())
-                    delay(3000)
-                } else act.log("大廳找不到「作戰出擊」，直接開始推圖流程", true)
+            // 和一鍵日常一樣：開遊戲、登入、回大廳，再點右下的「作戰出擊」進地圖
+            if (!DailyRunner(prefs, act).enterLobby()) {
+                act.notify("背景推圖無法開始", "進不了遊戲大廳")
+                stopReason = "進不了遊戲大廳"
+                return
+            }
+            for (i in 0 until 3) {
+                val f = act.look() ?: continue
+                val btn = f.find("作戰出擊", "作战出击", yMin = 0.65f, yMax = 0.9f)
+                if (btn == null && i > 0) break   // 已經離開大廳
+                act.status("從大廳點「作戰出擊」進入地圖")
+                if (btn != null) act.tap(btn.box.exactCenterX(), btn.box.exactCenterY())
+                else act.tap(f.w * 0.76f, f.h * 0.82f)   // 讀不到字時點固定位置
+                delay(3500)
             }
             var stop = false
             act.onStopRequest = { reason -> stop = true; stopReason = reason }

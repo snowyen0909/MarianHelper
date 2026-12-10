@@ -662,7 +662,7 @@ private fun PushPanel(prefs: Prefs, connected: Boolean, running: Boolean, modifi
     }
     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Tip(
-            if (bgMode) "背景模式：會先把手機上開著的遊戲搬進背景螢幕接著推；搬不過去就重開遊戲，從大廳點作戰出擊。建議先在手機上進到要推的章節地圖再開始。橫屏的困難模式暫不支援背景。"
+            if (bgMode) "背景模式：會重新開遊戲、登入、從大廳點「作戰出擊」進地圖接著推。橫屏的困難模式暫不支援背景。"
             else "無障礙模式：遊戲開在前景，HUD 圓鈕可以隨時停止。",
         )
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
