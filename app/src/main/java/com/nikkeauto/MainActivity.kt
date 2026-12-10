@@ -687,6 +687,7 @@ private fun PushPanel(prefs: Prefs, connected: Boolean, running: Boolean, modifi
             ToggleRow(Icons.Filled.TravelExplore, "地圖巡弋探路", "找不到目標時縮小視角並上下左右滑動", prefs.patrol) { prefs.patrol = it }
             ToggleRow(Icons.Filled.Flag, "只打主線目標", "關閉後沒有主線時也會打普通紅圈怪", prefs.onlyMain) { prefs.onlyMain = it }
             ToggleRow(Icons.Filled.TouchApp, "先踩機關", "有還沒踩的圓形機關就先走過去踩（發光的是踩過的）", prefs.stepPlates) { prefs.stepPlates = it }
+            ToggleRow(Icons.Filled.AutoAwesome, "AI 辨識（實驗）", "用 AI 模型認機關、光幕和怪；走不過去時先去踩機關", prefs.aiVision) { prefs.aiVision = it }
             ToggleRow(Icons.Filled.SkipNext, "困難模式自動切章", "打完 Boss 自動進入下一章（關閉則打完就停止）", prefs.hardNextChapter) { prefs.hardNextChapter = it }
         }
         val bondRunning by AutoService.bondRunning.collectAsState()

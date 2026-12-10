@@ -49,6 +49,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(K_STEP_PLATES, true)
         set(v) = sp.edit().putBoolean(K_STEP_PLATES, v).apply()
 
+    /** 跑圖用 AI 模型認機關、光幕、怪（NKAS 的模型）。 */
+    var aiVision: Boolean
+        get() = sp.getBoolean("ai_vision", true)
+        set(v) = sp.edit().putBoolean("ai_vision", v).apply()
+
     /** 困難模式打完 Boss 自動切到下一章。 */
     var hardNextChapter: Boolean
         get() = sp.getBoolean(K_HARD_NEXT, true)

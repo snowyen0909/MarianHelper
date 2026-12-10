@@ -70,6 +70,7 @@ class AutoService : AccessibilityService(), Actions, HudCallbacks {
         prefs = Prefs(this)
         reader = ScreenReader()
         Templates.load(assets)
+        SceneModel.init(assets)
         createChannel()
         showOverlay()
         prefs.listen(prefListener)

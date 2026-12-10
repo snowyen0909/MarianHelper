@@ -327,7 +327,10 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
         val topCut = quest?.let { it.box.bottom + it.box.height() * 0.8f } ?: (h * 0.13f)
         val exclude = listOfNotNull(counter?.let { Vision.minimapRect(w, it.box, h) })
         if (stepPlate(bmp, topCut, exclude)) return
-        val scan = Vision.scanMap(bmp, topCut, exclude)
+        val scan0 = Vision.scanMap(bmp, topCut, exclude)
+        val ai = aiDets(bmp, topCut, exclude)
+        // 顏色找不到怪時，用 AI 認到的腳圈補上
+        val scan = if (scan0.redRings.isEmpty()) scan0.copy(redRings = ai.filter { it.label == RING }.map { toBlob(it) }) else scan0
         val me = Vision.player(bmp.width, bmp.height)
 
         // 1. 主線驚嘆號（離隊伍最近的優先）
@@ -350,7 +353,24 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
                     tapTarget(Vision.Pt(near.cx, near.cy), bmp)
                     return
                 }
-                // 沒有怪擋路還是走不過去，多半是門關著，要踩踏板
+                // 沒有怪擋路還是走不過去，多半是光幕關著，要先踩機關
+                if (prefs.aiVision) {
+                    val plate = nearestPlate(ai, me)
+                    if (plate != null) {
+                        act.status("走不過去 → 先去踩機關（AI）")
+                        sameTargetCount = 0
+                        plateSkip = 0
+                        lastTarget = null
+                        act.tap(plate.x, plate.y)
+                        act.humanDelay()
+                        return
+                    }
+                }
+                if (prefs.aiVision && sameTargetCount in 4..5 && prefs.patrol) {
+                    act.status("走不過去，畫面上沒有機關 → 探路找機關")
+                    patrol(w, h)
+                    return
+                }
                 if (sameTargetCount >= 6) {
                     act.stopWithAlert("可能被門擋住，已停止", "主線怪走不過去，可能需要先踩地上的踏板開門，請手動處理後再開始。")
                     return
@@ -366,7 +386,19 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
                 return
             }
 
-            act.status("點主線怪")
+            // 4. 路線被光幕擋住、旁邊有沒踩的機關：先踩機關
+            if (prefs.aiVision && blockedByBarrier(ai, me, target) != null) {
+                val plate = nearestPlate(ai, me)
+                if (plate != null) {
+                    act.status("光幕擋路 → 先踩機關（AI）")
+                    lastTarget = null
+                    act.tap(plate.x, plate.y)
+                    act.humanDelay()
+                    return
+                }
+            }
+
+            act.status(if (aiSummary.isNotEmpty() && prefs.aiVision) "點主線怪｜$aiSummary" else "點主線怪")
             tapTarget(target, bmp)
             return
         }
@@ -403,7 +435,10 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
             return
         }
         if (!hardDragged && stepPlate(bmp, topCut, exclude)) return
-        val scan = Vision.scanHard(bmp, topCut, exclude)
+        val scan0 = Vision.scanHard(bmp, topCut, exclude)
+        val ai = aiDets(bmp, topCut, exclude)
+        val scan = if (scan0.monsters.isEmpty() && scan0.boss == null)
+            scan0.copy(monsters = ai.filter { it.label == RING }.map { Vision.Pt(it.cx, it.cy) }) else scan0
         val me = Vision.player(bmp.width, bmp.height)
         val dist = { p: Vision.Pt -> hypot(p.x - me.x, p.y - me.y) }
 
@@ -445,6 +480,17 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
                 return
             }
             if (isStuck(tg)) {
+                // 走不過去：畫面上有沒踩的機關就先踩
+                val plate = nearestPlate(ai, me)
+                if (plate != null) {
+                    act.status("困難模式：走不過去 → 先去踩機關（AI）")
+                    sameTargetCount = 0
+                    plateSkip = 0
+                    lastTarget = null
+                    act.tap(plate.x, plate.y)
+                    act.humanDelay()
+                    return
+                }
                 // 走不過去：換一隻離這個目標遠一點的怪
                 val other = scan.monsters.filter { hypot(it.x - tg.x, it.y - tg.y) > 60f }.minByOrNull(dist)
                 if (other != null && sameTargetCount < 6) {
@@ -461,7 +507,7 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
                     return
                 }
             }
-            act.status("困難模式 → 點$label")
+            act.status(if (prefs.aiVision && aiSummary.isNotEmpty()) "困難模式 → 點$label｜$aiSummary" else "困難模式 → 點$label")
             tapTarget(tg, bmp)
             return
         }
@@ -596,7 +642,8 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
     private suspend fun stepPlate(bmp: Bitmap, topCut: Float, exclude: List<android.graphics.RectF>): Boolean {
         if (!prefs.stepPlates) return false
         if (plateSkip > 0) { plateSkip--; return false }
-        val p = Vision.findPlate(bmp, topCut, exclude)
+        val ai = aiPlate(bmp, topCut, exclude)
+        val p = ai ?: Vision.findPlate(bmp, topCut, exclude)
         if (p == null) { plateTaps = 0; return false }
         plateTaps++
         if (plateTaps > 4) {
@@ -605,7 +652,7 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
             act.status("機關踩不到 → 先略過")
             return false
         }
-        act.status("發現機關 → 先踩（$plateTaps）")
+        act.status("發現機關${if (ai != null) "（AI）" else ""} → 先踩（$plateTaps）")
         lastTarget = null
         act.tap(p.x, p.y)
         act.humanDelay()
@@ -707,6 +754,54 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
                 p.x >= l.box.left - 8 && p.x <= l.box.right + 8 &&
                 p.y >= l.box.top - 8 && p.y <= l.box.bottom + 8
         }
+
+    // ---------------- AI 模型（NKAS） ----------------
+
+    private companion object {
+        const val RING = "scene_enemy_ring"
+        const val PLATE_OFF = "scene_ground_mechanism_off"
+        const val CURTAIN = "scene_barrier_curtain"
+        const val PILLAR = "scene_barrier_pillar"
+    }
+
+    /** AI 在這張地圖畫面上認到的東西，已排除 UI、小地圖、HUD。 */
+    private fun aiDets(bmp: Bitmap, topCut: Float, exclude: List<android.graphics.RectF>): List<SceneModel.Det> {
+        if (!prefs.aiVision) return emptyList()
+        val h = bmp.height
+        val res = SceneModel.detect(bmp).filter { d ->
+            d.cy > topCut && d.cy < h * 0.89f &&
+                exclude.none { it.contains(d.cx, d.cy) } && Vision.hudRect?.contains(d.cx, d.cy) != true
+        }
+        val n = res.groupingBy { it.label }.eachCount()
+        aiSummary = "AI ${SceneModel.lastMs}ms：機關${n[PLATE_OFF] ?: 0}、光幕${(n[CURTAIN] ?: 0) + (n[PILLAR] ?: 0)}、怪${n[RING] ?: 0}"
+        return res
+    }
+
+    private var aiSummary = ""
+
+    private fun aiPlate(bmp: Bitmap, topCut: Float, exclude: List<android.graphics.RectF>): Vision.Pt? =
+        nearestPlate(aiDets(bmp, topCut, exclude), Vision.player(bmp.width, bmp.height))
+
+    /** 離隊伍最近、還沒踩的機關。 */
+    private fun nearestPlate(ai: List<SceneModel.Det>, me: Vision.Pt): Vision.Pt? =
+        ai.filter { it.label == PLATE_OFF }
+            .minByOrNull { hypot(it.cx - me.x, it.cy - me.y) }
+            ?.let { Vision.Pt(it.cx, it.cy) }
+
+    /** 隊伍到目標的直線穿過光幕（或立柱之間）就回傳那個光幕。 */
+    private fun blockedByBarrier(ai: List<SceneModel.Det>, me: Vision.Pt, to: Vision.Pt): SceneModel.Det? =
+        ai.filter { it.label == CURTAIN || it.label == PILLAR }.firstOrNull { d ->
+            val b = android.graphics.RectF(d.box).apply { inset(-12f, -12f) }
+            (1..19).any { i ->
+                val t = i / 20f
+                b.contains(me.x + (to.x - me.x) * t, me.y + (to.y - me.y) * t)
+            }
+        }
+
+    private fun toBlob(d: SceneModel.Det) = Vision.Blob(
+        d.box.left.toInt(), d.box.top.toInt(), d.box.right.toInt(), d.box.bottom.toInt(),
+        (d.box.width() * d.box.height()).toInt(),
+    )
 
     private fun isStuck(target: Vision.Pt): Boolean {
         val last = lastTarget ?: return false
