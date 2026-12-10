@@ -297,6 +297,11 @@ class DailyRunner(private val prefs: Prefs, private val act: Actions) {
         if (ok != null && f.lines.none { l -> !l.isWord && l.norm.endsWith("取消") && l.box.exactCenterY() > f.h * 0.3f }) {
             tap(ok); return true
         }
+        // 限時禮包關掉後的提醒「關閉頁面後，商品會移至限定禮包商店」：只是提醒、不花錢 → 按確認
+        if (f.has("限定禮包商店", "限定礼包商店", "移至限定")) {
+            f.lines.filter { !it.isWord && (it.norm.endsWith("確認") || it.norm.endsWith("确认")) && it.box.exactCenterY() > f.h * 0.4f }
+                .maxByOrNull { it.box.top }?.let { tap(it); return true }
+        }
         // 「通知」小視窗（例如：無可獲得的獎勵）→ 沒有「取消」鈕時才自動按確認，避免誤按花珠寶的確認視窗
         if (f.has("無可獲得", "无可获得", "通知") &&
             f.lines.none { l -> !l.isWord && l.norm.endsWith("取消") && l.box.exactCenterY() > f.h * 0.3f }

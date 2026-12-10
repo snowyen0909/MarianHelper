@@ -53,6 +53,8 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
     /** 連續點同一個機關的次數；踩不亮就暫時不管它。 */
     private var plateTaps = 0
     private var plateSkip = 0
+    /** 前哨基地點了「出擊」箭頭後，等幾輪讓它讀取。 */
+    private var outpostWait = 0
 
     // ---- 困難模式 ----
     /** 最近一次地圖畫面是不是困難模式。 */
@@ -300,6 +302,15 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
                     if (area != null) lastArea = area
                     handleHardMap(bmp, lines, counter)
                     return
+                }
+                // 換到新的區域（打完 Boss 換章）：上一章的卡住、機關、探路記錄全部清掉
+                if (area != null && lastArea != null && area != lastArea) {
+                    resetMapState()
+                    plateTaps = 0
+                    plateSkip = 0
+                    questTaps = 0
+                    aiLastCounts = ""
+                    act.logImportant("進入第 $area 區，重新開始推圖")
                 }
                 if (area != null) lastArea = area
 
@@ -703,7 +714,24 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
     /** 前哨基地：點箭頭讓鏡頭對準目標 → 點畫面中央的指揮中心 → 面板出現後由 ENTER_PANEL 點「進入」。 */
     private suspend fun handleOutpost(bmp: Bitmap, lines: List<TextLine>) {
         val w = bmp.width.toFloat(); val h = bmp.height.toFloat()
+        // 「完成主線任務」提示還在：等它消失
+        if (lines.any { it.norm.contains("完成主線任務") || it.norm.contains("完成主线任务") }) {
+            act.status("前哨基地：主線任務完成，等提示消失…")
+            delay(1000)
+            return
+        }
         val quest = ScreenReader.questLine(lines, bmp.width, bmp.height)
+        // 打完 Boss 換章：任務是「【出擊】」→ 只點任務箭頭（不點指揮中心），點完等讀取
+        if (quest != null && (quest.norm.contains("出擊") || quest.norm.contains("出击"))) {
+            if (outpostWait > 0) {
+                outpostWait--
+                act.status("前哨基地：前往出擊中…")
+                delay(1000)
+                return
+            }
+            if (tapQuestArrow(bmp, quest)) outpostWait = 4
+            return
+        }
         when (sceneTries % 3) {
             0 -> if (quest != null) tapQuestArrow(bmp, quest) else act.status("前哨基地：沒有任務")
             1 -> {
