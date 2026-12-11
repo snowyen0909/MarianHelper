@@ -388,12 +388,8 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
                 if (prefs.aiVision) {
                     val plate = nearestPlate(ai, me)
                     if (plate != null) {
-                        act.status("走不過去 → 先去踩機關（AI）")
-                        sameTargetCount = 0
                         plateSkip = 0
-                        lastTarget = null
-                        act.tap(plate.x, plate.y)
-                        act.humanDelay()
+                        beginPlate(plate, ai, "走不過去 → 先去踩機關（AI）")
                         return
                     }
                 }
@@ -403,7 +399,8 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
                     return
                 }
                 if (sameTargetCount >= 6) {
-                    act.stopWithAlert("可能被門擋住，已停止", "主線怪走不過去，可能需要先踩地上的踏板開門，請手動處理後再開始。")
+                    act.saveDebug(bmp, "stuck_plate")
+                    act.stopWithAlert("可能被門擋住，已停止", "試過踩畫面上的機關、也拖動畫面找過，主線怪還是走不過去。請手動處理後再開始（已存截圖）。")
                     return
                 }
             }
@@ -421,10 +418,7 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
             if (prefs.aiVision && blockedByBarrier(ai, me, target) != null) {
                 val plate = nearestPlate(ai, me)
                 if (plate != null) {
-                    act.status("光幕擋路 → 先踩機關（AI）")
-                    lastTarget = null
-                    act.tap(plate.x, plate.y)
-                    act.humanDelay()
+                    beginPlate(plate, ai, "光幕擋路 → 先踩機關（AI）")
                     return
                 }
             }
@@ -514,12 +508,8 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
                 // 走不過去：畫面上有沒踩的機關就先踩
                 val plate = nearestPlate(ai, me)
                 if (plate != null) {
-                    act.status("困難模式：走不過去 → 先去踩機關（AI）")
-                    sameTargetCount = 0
                     plateSkip = 0
-                    lastTarget = null
-                    act.tap(plate.x, plate.y)
-                    act.humanDelay()
+                    beginPlate(plate, ai, "困難模式：走不過去 → 先去踩機關（AI）")
                     return
                 }
                 // 走不過去：換一隻離這個目標遠一點的怪
@@ -670,11 +660,24 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
      * 踩過的會發白光，比對不到樣本，自然就跳過。
      * 連點 4 次還是沒亮（可能走不過去），接下來 40 步先不管它。
      */
+    /** 點了機關後等著確認有沒有踩到（AI 比對踩前踩後）。 */
+    private class PlateCheck(val off: Int, val on: Int, val barriers: Int, var waits: Int = 0, var tries: Int = 1)
+    private var pendingPlate: PlateCheck? = null
+
     private suspend fun stepPlate(bmp: Bitmap, topCut: Float, exclude: List<android.graphics.RectF>): Boolean {
         if (!prefs.stepPlates) return false
+        val useAi = prefs.aiVision && SceneModel.available()
+        val ai = if (useAi) aiDets(bmp, topCut, exclude) else emptyList()
+        val me = Vision.player(bmp.width, bmp.height)
+        pendingPlate?.let { return checkPlate(it, ai, me) }
         if (plateSkip > 0) { plateSkip--; return false }
-        val ai = aiPlate(bmp, topCut, exclude)
-        val p = ai ?: Vision.findPlate(bmp, topCut, exclude)
+        if (useAi) {
+            val p = nearestPlate(ai, me) ?: return false
+            beginPlate(p, ai, "發現機關（AI）→ 先踩")
+            return true
+        }
+        // 沒有 AI：原本的圖片比對（沒辦法確認有沒有踩到）
+        val p = Vision.findPlate(bmp, topCut, exclude)
         if (p == null) { plateTaps = 0; return false }
         plateTaps++
         if (plateTaps > 4) {
@@ -683,9 +686,66 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
             act.status("機關踩不到 → 先略過")
             return false
         }
-        act.status("發現機關${if (ai != null) "（AI）" else ""} → 先踩（$plateTaps）")
+        act.status("發現機關 → 先踩（$plateTaps）")
         lastTarget = null
         act.tap(p.x, p.y)
+        act.humanDelay()
+        return true
+    }
+
+    /** 點機關，並記下點之前看到的機關、光幕數量，之後用來確認有沒有踩到。 */
+    private suspend fun beginPlate(p: Vision.Pt, ai: List<SceneModel.Det>, why: String) {
+        pendingPlate = PlateCheck(
+            off = ai.count { it.label == PLATE_OFF },
+            on = ai.count { it.label == PLATE_ON },
+            barriers = ai.count { it.label == CURTAIN || it.label == PILLAR },
+        )
+        act.status(why)
+        lastTarget = null
+        sameTargetCount = 0
+        act.tap(p.x, p.y, precise = true)
+        act.humanDelay()
+    }
+
+    /**
+     * 確認剛剛的機關有沒有踩到：「已踩」變多（或身邊出現發光的機關、沒踩的變少）就算成功。
+     * 等 5 輪還沒成功就再點一次正中央；3 次都失敗先略過。回傳 true 代表這一輪已經處理。
+     */
+    private suspend fun checkPlate(pc: PlateCheck, ai: List<SceneModel.Det>, me: Vision.Pt): Boolean {
+        val on = ai.count { it.label == PLATE_ON }
+        val off = ai.count { it.label == PLATE_OFF }
+        val barriers = ai.count { it.label == CURTAIN || it.label == PILLAR }
+        val onNear = ai.any { it.label == PLATE_ON && hypot(it.cx - me.x, it.cy - me.y) < 160f }
+        if (on > pc.on || (onNear && off < pc.off)) {
+            pendingPlate = null
+            plateSkip = 0
+            sameTargetCount = 0
+            lastTarget = null
+            act.logImportant("已踩到機關（已踩 ${pc.on}→$on）" + if (barriers < pc.barriers) "，光幕打開了" else "")
+            return false
+        }
+        pc.waits++
+        if (pc.waits < 5) {
+            act.status("確認有沒有踩到機關…（${pc.waits}）")
+            delay(800)
+            return true
+        }
+        if (pc.tries >= 3) {
+            pendingPlate = null
+            plateSkip = 30
+            act.logImportant("機關點了 3 次都沒踩到，先略過")
+            return false
+        }
+        val p = nearestPlate(ai, me)
+        if (p == null) {
+            pendingPlate = null
+            act.logImportant("看不到剛剛要踩的機關，先繼續")
+            return false
+        }
+        pc.tries++
+        pc.waits = 0
+        act.status("還沒踩到機關 → 再點一次正中央（第 ${pc.tries} 次）")
+        act.tap(p.x, p.y, precise = true)
         act.humanDelay()
         return true
     }
@@ -808,6 +868,7 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
     private companion object {
         const val RING = "scene_enemy_ring"
         const val PLATE_OFF = "scene_ground_mechanism_off"
+        const val PLATE_ON = "scene_ground_mechanism_on"
         const val CURTAIN = "scene_barrier_curtain"
         const val PILLAR = "scene_barrier_pillar"
     }
@@ -931,6 +992,7 @@ class Bot(private val prefs: Prefs, private val act: Actions) {
 
     private fun resetMapState() {
         resetHardSearch()
+        pendingPlate = null
         lastTarget = null
         sameTargetCount = 0
         patrolStep = 0
